@@ -1,0 +1,97 @@
+use sqlx::SqlitePool;
+use moka::sync::Cache;
+
+pub struct Storage {
+    pub pool: SqlitePool,
+    pub cache: Cache<String, String>,
+}
+
+impl Storage {
+    pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
+        let pool = SqlitePool::connect(db_url).await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS commits (sha TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL, tests TEXT NOT NULL, endpoints TEXT NOT NULL, req_per_min REAL NOT NULL, err_rate REAL NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        Ok(Self {
+            pool,
+            cache: Cache::new(10_000),
+        })
+    }
+
+    pub async fn insert_line(
+        &self,
+        sha: &str,
+        file: &str,
+        line: i64,
+        tests: &str,
+        endpoints: &str,
+        req_per_min: f64,
+        err_rate: f64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(sha)
+        .bind(file)
+        .bind(line)
+        .bind(tests)
+        .bind(endpoints)
+        .bind(req_per_min)
+        .bind(err_rate)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_lines(&self, sha: &str) -> Result<Vec<(String, i64, String, String)>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT file, line, tests, endpoints FROM lines WHERE sha = ?",
+        )
+        .bind(sha)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub fn cache_get(&self, key: &str) -> Option<String> {
+        self.cache.get(key)
+    }
+
+    pub fn cache_set(&self, key: String, val: String) {
+        self.cache.insert(key, val);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::NamedTempFile;
+
+    #[tokio::test]
+    async fn insert_and_get() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01).await.unwrap();
+        let rows = s.get_lines("abc").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "a.rs");
+        assert_eq!(rows[0].1, 5);
+    }
+
+    #[tokio::test]
+    async fn cache_works() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        s.cache_set("k".into(), "v".into());
+        assert_eq!(s.cache_get("k"), Some("v".into()));
+    }
+}
