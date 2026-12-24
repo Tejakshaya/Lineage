@@ -77,7 +77,12 @@ async fn webhook(
                         } else {
                             vec![]
                         };
-                        let annotated = correlator::correlate(&hunks, &[], &prod_hits);
+                        let cov = if let Ok(url) = std::env::var("CODECOV_URL") {
+                            provider::fetch_codecov(&url).await
+                        } else {
+                            vec![]
+                        };
+                        let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                         if let Ok(s) = storage::Storage::new(&db_url).await {
                             for a in &annotated {
                                 let _ = s.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
