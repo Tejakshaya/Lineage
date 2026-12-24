@@ -24,6 +24,11 @@ impl Storage {
         )
         .execute(&pool)
         .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self {
             pool,
             cache: Cache::new(10_000),
@@ -66,6 +71,21 @@ impl Storage {
         Ok(rows)
     }
 
+    pub async fn should_process(&self, pr_key: &str, sha: &str) -> Result<bool, sqlx::Error> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT sha FROM debounce WHERE pr_key = ?")
+            .bind(pr_key)
+            .fetch_optional(&self.pool)
+            .await?;
+        if let Some((prev,)) = row {
+            if prev == sha { return Ok(false); }
+        }
+        sqlx::query("INSERT INTO debounce (pr_key, sha) VALUES (?, ?) ON CONFLICT(pr_key) DO UPDATE SET sha = excluded.sha")
+            .bind(pr_key)
+            .bind(sha)
+            .execute(&self.pool)
+            .await?;
+        Ok(true)
+    }
     pub fn cache_get(&self, key: &str) -> Option<String> {
         self.cache.get(key)
     }

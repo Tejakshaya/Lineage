@@ -16,9 +16,13 @@ struct Head { sha: String }
 #[derive(Deserialize)]
 struct PullRequest { number: u64, head: Option<Head> }
 #[derive(Deserialize)]
-struct EventParams { sha: Option<String>, db: Option<String> }
+struct EventParams { sha: Option<String>, db: Option<String>, token: Option<String> }
 
-async fn events(Query(p): Query<EventParams>) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+async fn events(Query(p): Query<EventParams>) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    let expected = std::env::var("SSE_TOKEN").unwrap_or_default();
+    if expected.is_empty() || p.token.as_deref() != Some(&expected) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let db = p.db.unwrap_or_else(|| std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into()));
     let sha = p.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
@@ -36,7 +40,7 @@ async fn events(Query(p): Query<EventParams>) -> Sse<impl futures::Stream<Item =
         let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
         Ok(Event::default().data(json.to_string()))
     }).collect();
-    Sse::new(futures::stream::iter(events))
+    Ok(Sse::new(futures::stream::iter(events)))
 }
 #[derive(Deserialize)]
 struct Payload {
@@ -50,6 +54,7 @@ async fn webhook(
     body: String,
 ) -> Result<StatusCode, StatusCode> {
     let secret = std::env::var("WEBHOOK_SECRET").unwrap_or_default();
+    if secret.is_empty() { return Err(StatusCode::INTERNAL_SERVER_ERROR); }
     let sig = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
@@ -65,7 +70,9 @@ async fn webhook(
     let sha = parsed.pull_request.as_ref().and_then(|p| p.head.as_ref()).map(|h| h.sha.clone()).unwrap_or_default();
     let repo = parsed.repository.as_ref().map(|r| r.full_name.clone()).unwrap_or_default();
     let key = format!("{}/{}", repo, parsed.pull_request.as_ref().map(|p| p.number).unwrap_or(0));
-    if !debounce::should_process(&key, &sha) {
+    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
+    let s0 = storage::Storage::new(&db_url).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !s0.should_process(&key, &sha).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
         return Ok(StatusCode::OK);
     }
     if let (Ok(app_id), Ok(pem), Ok(inst)) = (std::env::var("APP_ID"), std::env::var("PRIVATE_KEY"), std::env::var("INSTALLATION_ID")) {
