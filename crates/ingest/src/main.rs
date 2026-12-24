@@ -1,4 +1,5 @@
 mod github;
+mod provider;
 use axum::{extract::Query, http::StatusCode, routing::{get, post}, Router, response::sse::{Event, Sse}};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
