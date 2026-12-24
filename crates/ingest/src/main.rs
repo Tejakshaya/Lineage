@@ -78,6 +78,9 @@ async fn webhook(
                                 }
                             }
                         }
+                        let owner = repo.split('/').next().unwrap_or("");
+                        let repo_name = repo.split('/').nth(1).unwrap_or("");
+                        let _ = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &format!("{} hunks annotated", hunks.len())).await;
                     }
                 }
             });

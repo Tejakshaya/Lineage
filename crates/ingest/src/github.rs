@@ -47,3 +47,20 @@ mod tests {
         assert!(make_jwt("1", "not-a-key").is_err());
     }
 }
+pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, title: &str, summary: &str) -> Result<(), reqwest::Error> {
+    let url = format!("https://api.github.com/repos/{}/{}/check-runs", owner, repo);
+    let body = serde_json::json!({
+        "name": title,
+        "head_sha": sha,
+        "status": "completed",
+        "conclusion": "success",
+        "output": { "title": title, "summary": summary }
+    });
+    reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .json(&body)
+        .send().await?;
+    Ok(())
+}
