@@ -27,6 +27,12 @@ async fn webhook(
     }
     let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let _ = parsed.action;
+    if let (Ok(app_id), Ok(pem), Ok(inst)) = (std::env::var("APP_ID"), std::env::var("PRIVATE_KEY"), std::env::var("INSTALLATION_ID")) {
+        if let Ok(jwt) = github::make_jwt(&app_id, &pem) {
+            let inst: u64 = inst.parse().unwrap_or(0);
+            tokio::spawn(async move { let _ = github::installation_token(&jwt, inst).await; });
+        }
+    }
     Ok(StatusCode::OK)
 }
 

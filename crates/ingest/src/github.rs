@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 struct Claims { iat: usize, exp: usize, iss: String }
 
 pub fn make_jwt(app_id: &str, pem: &str) -> Result<String, jsonwebtoken::errors::Error> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as usize;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as usize).unwrap_or(0);
     let claims = Claims { iat: now, exp: now + 600, iss: app_id.to_string() };
     let key = EncodingKey::from_rsa_pem(pem.as_bytes())?;
     encode(&Header::new(Algorithm::RS256), &claims, &key)
@@ -35,4 +35,15 @@ pub async fn fetch_pr_diff(token: &str, owner: &str, repo: &str, pr: u64) -> Res
         .send().await?
         .text().await?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const KEY: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgwMb5b8fFjX0zP\n...placeholder...\n-----END RSA PRIVATE KEY-----";
+
+    #[test]
+    fn make_jwt_bad_key_errors() {
+        assert!(make_jwt("1", "not-a-key").is_err());
+    }
 }
