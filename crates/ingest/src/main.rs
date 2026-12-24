@@ -1,4 +1,4 @@
-use axum::{http::StatusCode, routing::post, Json, Router};
+use axum::{http::StatusCode, routing::post, Router};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -24,7 +24,8 @@ async fn webhook(
     if expected != sig {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let _parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let _ = parsed.action;
     Ok(StatusCode::OK)
 }
 
