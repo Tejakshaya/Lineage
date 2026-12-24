@@ -6,8 +6,14 @@ use sha2::Sha256;
 use std::net::SocketAddr;
 
 #[derive(Deserialize)]
+struct Repository { full_name: String }
+#[derive(Deserialize)]
+struct PullRequest { number: u64 }
+#[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
+    repository: Option<Repository>,
+    pull_request: Option<PullRequest>,
 }
 
 async fn webhook(
@@ -30,7 +36,13 @@ async fn webhook(
     if let (Ok(app_id), Ok(pem), Ok(inst)) = (std::env::var("APP_ID"), std::env::var("PRIVATE_KEY"), std::env::var("INSTALLATION_ID")) {
         if let Ok(jwt) = github::make_jwt(&app_id, &pem) {
             let inst: u64 = inst.parse().unwrap_or(0);
-            tokio::spawn(async move { let _ = github::installation_token(&jwt, inst).await; });
+            let repo = parsed.repository.map(|r| r.full_name).unwrap_or_default();
+            let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
+            tokio::spawn(async move {
+                if let Ok(tok) = github::installation_token(&jwt, inst).await {
+                    let _ = github::fetch_pr_diff(&tok, &repo.split('/').next().unwrap_or(""), &repo.split('/').nth(1).unwrap_or(""), pr).await;
+                }
+            });
         }
     }
     Ok(StatusCode::OK)
