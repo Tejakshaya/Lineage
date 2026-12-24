@@ -17,3 +17,4 @@ correlator = { path = "../correlator" }
 storage = { path = "../storage" }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 futures = "0.3"
+urlencoding = "2"
