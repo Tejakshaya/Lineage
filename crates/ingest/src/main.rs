@@ -77,16 +77,10 @@ async fn webhook(
                         } else {
                             vec![]
                         };
+                        let annotated = correlator::correlate(&hunks, &[], &prod_hits);
                         if let Ok(s) = storage::Storage::new(&db_url).await {
-                            for h in &hunks {
-                                for l in h.new_start..(h.new_start + h.new_count) {
-                                    let (tests, endpoints, req, err) = ("", "", 0.0_f64, 0.0_f64);
-                                    let _ = (tests, endpoints, req, err);
-                                    let _ = s.insert_line(&sha, &h.file, l as i64, "", "", 0.0, 0.0).await;
-                                }
-                            }
-                            for p in &prod_hits {
-                                let _ = s.insert_line(&sha, &p.file, p.line as i64, "", &p.endpoints.join(","), p.req_per_min, p.err_rate).await;
+                            for a in &annotated {
+                                let _ = s.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
                             }
                         }
                         let owner = repo.split('/').next().unwrap_or("");
