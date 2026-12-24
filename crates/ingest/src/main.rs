@@ -40,7 +40,10 @@ async fn webhook(
             let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
             tokio::spawn(async move {
                 if let Ok(tok) = github::installation_token(&jwt, inst).await {
-                    let _ = github::fetch_pr_diff(&tok, &repo.split('/').next().unwrap_or(""), &repo.split('/').nth(1).unwrap_or(""), pr).await;
+                    if let Ok(diff) = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr).await {
+                        let hunks = correlator::parse_diff(&diff);
+                        println!("parsed {} hunks", hunks.len());
+                    }
                 }
             });
         }

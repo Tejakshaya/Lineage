@@ -1,3 +1,5 @@
+mod parse;
+pub use parse::parse_diff;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
