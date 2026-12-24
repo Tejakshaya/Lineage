@@ -56,11 +56,20 @@ pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, t
         "conclusion": "success",
         "output": { "title": title, "summary": summary }
     });
-    reqwest::Client::new()
-        .post(&url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .json(&body)
-        .send().await?;
+    for attempt in 0..4u32 {
+        let resp = reqwest::Client::new()
+            .post(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&body)
+            .send().await?;
+        if resp.status().is_success() { return Ok(()); }
+        if resp.status().as_u16() == 429 || resp.status().as_u16() == 403 {
+            let wait = 1u64 << attempt;
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            continue;
+        }
+        return Ok(());
+    }
     Ok(())
 }
