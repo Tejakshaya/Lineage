@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiffHunk {
@@ -84,21 +84,43 @@ pub fn correlate(
                 .extend(c.tests.clone());
         }
     }
+    // aggregate prod hits per (file,new_line): merge endpoints, sum req, max err
     let mut prod_map: BTreeMap<(String, usize), ProdHit> = BTreeMap::new();
     for p in prod {
         if let Some(new_line) = translate_line(hunks, &p.file, p.line) {
-            prod_map.insert((p.file.clone(), new_line), p.clone());
+            let key = (p.file.clone(), new_line);
+            let entry = prod_map.entry(key).or_insert_with(|| ProdHit {
+                file: p.file.clone(),
+                line: new_line,
+                endpoints: vec![],
+                req_per_min: 0.0,
+                err_rate: 0.0,
+            });
+            for e in &p.endpoints {
+                if !entry.endpoints.contains(e) {
+                    entry.endpoints.push(e.clone());
+                }
+            }
+            entry.req_per_min += p.req_per_min;
+            if p.err_rate > entry.err_rate {
+                entry.err_rate = p.err_rate;
+            }
         }
     }
 
-    // collect all (file,new_line) keys
-    let mut keys: Vec<(String, usize)> = cov_map.keys().cloned().collect();
+    // collect all keys: coverage + prod + every changed new line from hunks
+    let mut keys: BTreeSet<(String, usize)> = BTreeSet::new();
+    for k in cov_map.keys() {
+        keys.insert(k.clone());
+    }
     for k in prod_map.keys() {
-        if !keys.contains(k) {
-            keys.push(k.clone());
+        keys.insert(k.clone());
+    }
+    for h in hunks {
+        for l in h.new_start..(h.new_start + h.new_count) {
+            keys.insert((h.file.clone(), l));
         }
     }
-    keys.sort();
 
     keys.par_iter()
         .map(|(file, line)| {
