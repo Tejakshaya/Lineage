@@ -1,0 +1,14 @@
+C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/329be6bcbce0f80c\out\serde-329be6bcbce0f80c.d: C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/4c25302ee617fb3e\out/private.rs
+
+C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/329be6bcbce0f80c\out\libserde-329be6bcbce0f80c.rlib: C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/4c25302ee617fb3e\out/private.rs
+
+C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/329be6bcbce0f80c\out\libserde-329be6bcbce0f80c.rmeta: C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/4c25302ee617fb3e\out/private.rs
+
+C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs:
+C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs:
+C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs:
+C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs:
+C:\Users\dusky\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs:
+C:\Users\dusky\OneDrive\Desktop\test\lineage\target\debug\build\serde/4c25302ee617fb3e\out/private.rs:
+
+# env-dep:OUT_DIR=C:\\Users\\dusky\\OneDrive\\Desktop\\test\\lineage\\target\\debug\\build\\serde/4c25302ee617fb3e\\out
