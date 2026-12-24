@@ -1,8 +1,11 @@
 mod github;
-use axum::{http::StatusCode, routing::post, Router};
+use axum::{extract::Query, http::StatusCode, routing::{get, post}, Router, response::sse::{Event, Sse}};
+use futures::stream;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::SqlitePool;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 
 #[derive(Deserialize)]
@@ -11,6 +14,29 @@ struct Repository { full_name: String }
 struct Head { sha: String }
 #[derive(Deserialize)]
 struct PullRequest { number: u64, head: Option<Head> }
+#[derive(Deserialize)]
+struct EventParams { sha: Option<String>, db: Option<String> }
+
+async fn events(Query(p): Query<EventParams>) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let db = p.db.unwrap_or_else(|| std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into()));
+    let sha = p.sha.unwrap_or_default();
+    let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
+        sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
+            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
+        )
+        .bind(&sha)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let events: Vec<Result<Event, Infallible>> = rows.into_iter().map(|r| {
+        let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+        Ok(Event::default().data(json.to_string()))
+    }).collect();
+    Sse::new(futures::stream::iter(events))
+}
 #[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
@@ -63,7 +89,7 @@ async fn webhook(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new().route("/webhook", post(webhook));
+    let app = Router::new().route("/webhook", post(webhook)).route("/events", get(events));
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
