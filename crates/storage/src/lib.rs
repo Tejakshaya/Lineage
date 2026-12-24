@@ -50,9 +50,9 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn get_lines(&self, sha: &str) -> Result<Vec<(String, i64, String, String)>, sqlx::Error> {
-        let rows = sqlx::query_as::<_, (String, i64, String, String)>(
-            "SELECT file, line, tests, endpoints FROM lines WHERE sha = ?",
+    pub async fn get_lines(&self, sha: &str) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
+            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
         )
         .bind(sha)
         .fetch_all(&self.pool)
@@ -84,6 +84,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "a.rs");
         assert_eq!(rows[0].1, 5);
+        assert!((rows[0].4 - 10.0).abs() < 1e-9);
     }
 
     #[tokio::test]

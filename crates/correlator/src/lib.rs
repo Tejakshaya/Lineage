@@ -40,25 +40,31 @@ pub struct AnnotatedLine {
 /// Map an old line number to its new line number using diff hunks.
 /// Returns None if the line was deleted or is out of range.
 pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option<usize> {
+    let mut offset: i64 = 0;
     for h in hunks {
         if h.file != file {
             continue;
         }
         let old_end = h.old_start + h.old_count;
-        if old_line >= h.old_start && old_line < old_end {
-            let offset = old_line - h.old_start;
-            let new_line = h.new_start + offset;
-            if offset < h.new_count {
-                return Some(new_line);
+        if old_line < h.old_start {
+            let new = old_line as i64 + offset;
+            if new < 0 { return None; }
+            return Some(new as usize);
+        }
+        if old_line < old_end {
+            let in_hunk = old_line - h.old_start;
+            if in_hunk < h.new_count {
+                let new = h.new_start + in_hunk;
+                return Some(new);
             }
             return None; // deleted line
         }
-        // lines before this hunk unchanged
-        if old_line < h.old_start {
-            return Some(old_line);
-        }
+        // line after this hunk: accumulate shift
+        offset += h.new_count as i64 - h.old_count as i64;
     }
-    Some(old_line)
+    let new = old_line as i64 + offset;
+    if new < 0 { return None; }
+    Some(new as usize)
 }
 
 /// Correlate coverage and prod hits onto the new diff lines.
