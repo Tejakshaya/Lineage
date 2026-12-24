@@ -8,7 +8,9 @@ use std::net::SocketAddr;
 #[derive(Deserialize)]
 struct Repository { full_name: String }
 #[derive(Deserialize)]
-struct PullRequest { number: u64 }
+struct Head { sha: String }
+#[derive(Deserialize)]
+struct PullRequest { number: u64, head: Option<Head> }
 #[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
@@ -36,13 +38,20 @@ async fn webhook(
     if let (Ok(app_id), Ok(pem), Ok(inst)) = (std::env::var("APP_ID"), std::env::var("PRIVATE_KEY"), std::env::var("INSTALLATION_ID")) {
         if let Ok(jwt) = github::make_jwt(&app_id, &pem) {
             let inst: u64 = inst.parse().unwrap_or(0);
+            let sha = parsed.pull_request.as_ref().and_then(|p| p.head.as_ref()).map(|h| h.sha.clone()).unwrap_or_default();
             let repo = parsed.repository.map(|r| r.full_name).unwrap_or_default();
             let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
             tokio::spawn(async move {
                 if let Ok(tok) = github::installation_token(&jwt, inst).await {
                     if let Ok(diff) = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr).await {
                         let hunks = correlator::parse_diff(&diff);
-                        println!("parsed {} hunks", hunks.len());
+                        if let Ok(s) = storage::Storage::new("sqlite::memory:").await {
+                            for h in &hunks {
+                                for l in h.new_start..(h.new_start + h.new_count) {
+                                    let _ = s.insert_line(&sha, &h.file, l as i64, "", "", 0.0, 0.0).await;
+                                }
+                            }
+                        }
                     }
                 }
             });

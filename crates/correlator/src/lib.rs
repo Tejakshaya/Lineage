@@ -214,8 +214,9 @@ mod tests {
     }
 
     #[test]
-    fn correlate_includes_hunk_lines() {
-        let hunks = vec![DiffHunk { file: "a.rs".into(), old_start: 1, new_start: 1, old_count: 1, new_count: 3 }];
-        let out = correlate(&hunks, &[], &[]);
-        assert_eq!(out.len(), 3);
+    fn parse_diff_basic() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,3 @@\n line1\n+line2\n line3\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].new_count, 3);
     }
