@@ -1,6 +1,5 @@
 mod github;
 use axum::{extract::Query, http::StatusCode, routing::{get, post}, Router, response::sse::{Event, Sse}};
-use futures::stream;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
