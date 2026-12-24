@@ -19,6 +19,11 @@ impl Storage {
         )
         .execute(&pool)
         .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_lines_sha ON lines(sha)",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self {
             pool,
             cache: Cache::new(10_000),
@@ -47,6 +52,7 @@ impl Storage {
         .bind(err_rate)
         .execute(&self.pool)
         .await?;
+        self.cache.invalidate(sha);
         Ok(())
     }
 
