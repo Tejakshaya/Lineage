@@ -278,6 +278,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "rayon",
+ "regex",
  "serde",
 ]
 
@@ -1043,6 +1044,7 @@ name = "ingest"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "correlator",
  "hex",
  "hmac",
  "jsonwebtoken",
