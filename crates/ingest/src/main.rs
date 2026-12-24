@@ -45,7 +45,8 @@ async fn webhook(
                 if let Ok(tok) = github::installation_token(&jwt, inst).await {
                     if let Ok(diff) = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr).await {
                         let hunks = correlator::parse_diff(&diff);
-                        if let Ok(s) = storage::Storage::new("sqlite::memory:").await {
+                        let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
+                        if let Ok(s) = storage::Storage::new(&db_url).await {
                             for h in &hunks {
                                 for l in h.new_start..(h.new_start + h.new_count) {
                                     let _ = s.insert_line(&sha, &h.file, l as i64, "", "", 0.0, 0.0).await;

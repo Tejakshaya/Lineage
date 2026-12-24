@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn handler(Query(p): Query<Params>) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-    let db = p.db.unwrap_or_else(|| "sqlite::memory:".into());
+    let db = p.db.unwrap_or_else(|| std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into()));
     let sha = p.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
         sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
