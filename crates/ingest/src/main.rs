@@ -72,11 +72,21 @@ async fn webhook(
                     if let Ok(diff) = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr).await {
                         let hunks = correlator::parse_diff(&diff);
                         let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
+                        let prod_hits = if let Ok(prom) = std::env::var("PROMETHEUS_URL") {
+                            provider::fetch_prometheus(&prom, "up").await
+                        } else {
+                            vec![]
+                        };
                         if let Ok(s) = storage::Storage::new(&db_url).await {
                             for h in &hunks {
                                 for l in h.new_start..(h.new_start + h.new_count) {
+                                    let (tests, endpoints, req, err) = ("", "", 0.0_f64, 0.0_f64);
+                                    let _ = (tests, endpoints, req, err);
                                     let _ = s.insert_line(&sha, &h.file, l as i64, "", "", 0.0, 0.0).await;
                                 }
+                            }
+                            for p in &prod_hits {
+                                let _ = s.insert_line(&sha, &p.file, p.line as i64, "", &p.endpoints.join(","), p.req_per_min, p.err_rate).await;
                             }
                         }
                         let owner = repo.split('/').next().unwrap_or("");
