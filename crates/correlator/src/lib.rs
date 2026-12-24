@@ -197,3 +197,23 @@ mod tests {
         assert_eq!(out[0].endpoints, vec!["/api"]);
     }
 }
+
+    #[test]
+    fn correlate_aggregates_prod() {
+        let hunks = vec![];
+        let prod = vec![
+            ProdHit { file: "a.rs".into(), line: 5, endpoints: vec!["/a".into()], req_per_min: 1.0, err_rate: 0.1 },
+            ProdHit { file: "a.rs".into(), line: 5, endpoints: vec!["/b".into()], req_per_min: 2.0, err_rate: 0.2 },
+        ];
+        let out = correlate(&hunks, &[], &prod);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].endpoints, vec!["/a", "/b"]);
+        assert!((out[0].req_per_min - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn correlate_includes_hunk_lines() {
+        let hunks = vec![DiffHunk { file: "a.rs".into(), old_start: 1, new_start: 1, old_count: 1, new_count: 3 }];
+        let out = correlate(&hunks, &[], &[]);
+        assert_eq!(out.len(), 3);
+    }
