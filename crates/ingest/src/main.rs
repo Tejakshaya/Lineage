@@ -1,3 +1,4 @@
+mod debounce;
 mod github;
 mod provider;
 use axum::{extract::Query, http::StatusCode, routing::{get, post}, Router, response::sse::{Event, Sse}};
@@ -61,11 +62,15 @@ async fn webhook(
     }
     let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let _ = parsed.action;
+    let sha = parsed.pull_request.as_ref().and_then(|p| p.head.as_ref()).map(|h| h.sha.clone()).unwrap_or_default();
+    let repo = parsed.repository.as_ref().map(|r| r.full_name.clone()).unwrap_or_default();
+    let key = format!("{}/{}", repo, parsed.pull_request.as_ref().map(|p| p.number).unwrap_or(0));
+    if !debounce::should_process(&key, &sha) {
+        return Ok(StatusCode::OK);
+    }
     if let (Ok(app_id), Ok(pem), Ok(inst)) = (std::env::var("APP_ID"), std::env::var("PRIVATE_KEY"), std::env::var("INSTALLATION_ID")) {
         if let Ok(jwt) = github::make_jwt(&app_id, &pem) {
             let inst: u64 = inst.parse().unwrap_or(0);
-            let sha = parsed.pull_request.as_ref().and_then(|p| p.head.as_ref()).map(|h| h.sha.clone()).unwrap_or_default();
-            let repo = parsed.repository.map(|r| r.full_name).unwrap_or_default();
             let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
             tokio::spawn(async move {
                 if let Ok(tok) = github::installation_token(&jwt, inst).await {
