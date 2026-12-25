@@ -10,29 +10,7 @@ impl Storage {
     #[tracing::instrument(skip(db_url))]
     pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
         let pool = SqlitePool::connect(db_url).await?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS commits (sha TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL, tests TEXT NOT NULL, endpoints TEXT NOT NULL, req_per_min REAL NOT NULL, err_rate REAL NOT NULL)",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_lines_sha ON lines(sha)")
-            .execute(&pool)
-            .await?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS check_runs (name TEXT NOT NULL, sha TEXT NOT NULL, run_id INTEGER NOT NULL, PRIMARY KEY (name, sha))",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL, base_sha TEXT NOT NULL DEFAULT '')",
-        )
-        .execute(&pool)
-        .await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self {
             pool,
             cache: Cache::new(10_000),
