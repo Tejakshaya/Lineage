@@ -204,7 +204,11 @@ pub fn correlate(
 
     // collect all keys: only lines within hunk new-line ranges
     let mut hunk_lines: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut pure_rename_files: BTreeSet<String> = BTreeSet::new();
     for h in hunks {
+        if h.old_count == 0 && h.new_count == 0 && !h.old_file.is_empty() && h.old_file != h.new_file {
+            pure_rename_files.insert(h.new_file.clone());
+        }
         for l in h.new_start..(h.new_start + h.new_count) {
             hunk_lines.insert((h.new_file.clone(), l));
         }
@@ -220,12 +224,12 @@ pub fn correlate(
         }
     } else {
         for k in cov_map.keys() {
-            if hunk_lines.contains(k) {
+            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
                 keys.insert(k.clone());
             }
         }
         for k in prod_map.keys() {
-            if hunk_lines.contains(k) {
+            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
                 keys.insert(k.clone());
             }
         }
