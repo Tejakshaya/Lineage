@@ -7,6 +7,7 @@ pub struct Storage {
 }
 
 impl Storage {
+    #[tracing::instrument]
     pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
         let pool = SqlitePool::connect(db_url).await?;
         sqlx::query(
@@ -38,6 +39,7 @@ impl Storage {
         })
     }
 
+    #[tracing::instrument(skip(self))]
     #[allow(clippy::too_many_arguments)]
     pub async fn insert_line(
         &self,
@@ -65,6 +67,8 @@ impl Storage {
         Ok(())
     }
 
+    #[tracing::instrument(skip(self))]
+    #[allow(clippy::type_complexity)]
     pub async fn get_lines(
         &self,
         sha: &str,
@@ -78,6 +82,7 @@ impl Storage {
         Ok(rows)
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn should_process(
         &self,
         pr_key: &str,

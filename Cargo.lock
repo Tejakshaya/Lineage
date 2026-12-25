@@ -280,6 +280,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -2243,6 +2244,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

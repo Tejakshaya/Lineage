@@ -145,6 +145,7 @@ pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option
 }
 
 /// Correlate coverage and prod hits onto the new diff lines.
+#[tracing::instrument(skip(hunks, coverage, prod))]
 pub fn correlate(
     hunks: &[DiffHunk],
     coverage: &[CoverageEntry],
