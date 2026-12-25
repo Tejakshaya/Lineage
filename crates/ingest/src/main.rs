@@ -209,3 +209,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn compute_signature(secret: &str, body: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    #[tokio::test]
+    async fn webhook_missing_secret_returns_500() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+        std::env::remove_var("WEBHOOK_SECRET");
+        let headers = HeaderMap::new();
+        let result = webhook(headers, "{}".to_string()).await;
+        assert_eq!(result, Err(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+
+    #[tokio::test]
+    async fn webhook_invalid_signature_returns_401() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+        std::env::set_var("WEBHOOK_SECRET", "test-secret");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", "sha256=bad".parse().unwrap());
+        let result = webhook(headers, "{}".to_string()).await;
+        assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
+        std::env::remove_var("WEBHOOK_SECRET");
+    }
+
+    #[tokio::test]
+    async fn webhook_valid_signature_not_401() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+        std::env::set_var("WEBHOOK_SECRET", "test-secret");
+        let body = r#"{"action":"opened"}"#;
+        let sig = compute_signature("test-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        let result = webhook(headers, body.to_string()).await;
+        assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
+        std::env::remove_var("WEBHOOK_SECRET");
+    }
+}
