@@ -25,13 +25,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn handler(
-    Query(p): Query<Params>,
-) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-    let db = p.db.unwrap_or_else(|| {
+async fn fetch_lines(params: Params) -> Vec<Result<Event, Infallible>> {
+    let db = params.db.unwrap_or_else(|| {
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into())
     });
-    let sha = p.sha.unwrap_or_default();
+    let sha = params.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
         sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
             "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
@@ -43,8 +41,7 @@ async fn handler(
     } else {
         vec![]
     };
-    let events: Vec<Result<Event, Infallible>> = rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| {
             let json = serde_json::json!({
                 "file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3,
@@ -52,6 +49,70 @@ async fn handler(
             });
             Ok(Event::default().data(json.to_string()))
         })
-        .collect();
+        .collect()
+}
+
+async fn handler(
+    Query(p): Query<Params>,
+) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let events = fetch_lines(p).await;
     Sse::new(stream::iter(events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::SqlitePool;
+    use tempfile::NamedTempFile;
+
+    async fn setup_db() -> (NamedTempFile, String) {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let pool = SqlitePool::connect(&url).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL, tests TEXT NOT NULL, endpoints TEXT NOT NULL, req_per_min REAL NOT NULL, err_rate REAL NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        (f, url)
+    }
+
+    #[tokio::test]
+    async fn fetch_lines_returns_stored_lines() {
+        let (_file, url) = setup_db().await;
+        let pool = SqlitePool::connect(&url).await.unwrap();
+        sqlx::query("INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind("abc")
+            .bind("a.rs")
+            .bind(5i64)
+            .bind("t1")
+            .bind("/api")
+            .bind(10.0)
+            .bind(0.01)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let params = Params {
+            sha: Some("abc".into()),
+            db: Some(url),
+        };
+        let events = fetch_lines(params).await;
+        assert_eq!(events.len(), 1);
+        assert!(events[0].is_ok());
+    }
+
+    #[tokio::test]
+    async fn fetch_lines_returns_empty_for_unknown_sha() {
+        let (_file, url) = setup_db().await;
+        let params = Params {
+            sha: Some("nonexistent".into()),
+            db: Some(url),
+        };
+        let events = fetch_lines(params).await;
+        assert!(events.is_empty());
+    }
 }
