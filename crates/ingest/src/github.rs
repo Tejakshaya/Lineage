@@ -3,37 +3,65 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
-struct Claims { iat: usize, exp: usize, iss: String }
+struct Claims {
+    iat: usize,
+    exp: usize,
+    iss: String,
+}
 
 pub fn make_jwt(app_id: &str, pem: &str) -> Result<String, jsonwebtoken::errors::Error> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as usize).unwrap_or(0);
-    let claims = Claims { iat: now, exp: now + 600, iss: app_id.to_string() };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0);
+    let claims = Claims {
+        iat: now,
+        exp: now + 600,
+        iss: app_id.to_string(),
+    };
     let key = EncodingKey::from_rsa_pem(pem.as_bytes())?;
     encode(&Header::new(Algorithm::RS256), &claims, &key)
 }
 
 #[derive(Deserialize)]
-pub struct TokenResp { pub token: String }
+pub struct TokenResp {
+    pub token: String,
+}
 
 pub async fn installation_token(jwt: &str, installation_id: u64) -> Result<String, reqwest::Error> {
-    let url = format!("https://api.github.com/app/installations/{}/access_tokens", installation_id);
+    let url = format!(
+        "https://api.github.com/app/installations/{}/access_tokens",
+        installation_id
+    );
     let resp: TokenResp = reqwest::Client::new()
         .post(&url)
         .bearer_auth(jwt)
         .header("Accept", "application/vnd.github+json")
-        .send().await?
-        .json().await?;
+        .send()
+        .await?
+        .json()
+        .await?;
     Ok(resp.token)
 }
 
-pub async fn fetch_pr_diff(token: &str, owner: &str, repo: &str, pr: u64) -> Result<String, reqwest::Error> {
-    let url = format!("https://api.github.com/repos/{}/{}/pulls/{}", owner, repo, pr);
+pub async fn fetch_pr_diff(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    pr: u64,
+) -> Result<String, reqwest::Error> {
+    let url = format!(
+        "https://api.github.com/repos/{}/{}/pulls/{}",
+        owner, repo, pr
+    );
     let text = reqwest::Client::new()
         .get(&url)
         .bearer_auth(token)
         .header("Accept", "application/vnd.github.v3.diff")
-        .send().await?
-        .text().await?;
+        .send()
+        .await?
+        .text()
+        .await?;
     Ok(text)
 }
 
@@ -47,7 +75,15 @@ mod tests {
         assert!(make_jwt("1", "not-a-key").is_err());
     }
 }
-pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, title: &str, summary: &str, annotations: &[(&str, i64, &str)]) -> Result<Option<i64>, reqwest::Error> {
+pub async fn create_check_run(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    sha: &str,
+    title: &str,
+    summary: &str,
+    annotations: &[(&str, i64, &str)],
+) -> Result<Option<i64>, reqwest::Error> {
     let ann: Vec<_> = annotations.iter().map(|(f, l, m)| serde_json::json!({
         "path": f, "start_line": l, "end_line": l, "annotation_level": "notice", "message": m
     })).collect();
@@ -60,7 +96,13 @@ pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, t
     });
     let url = format!("https://api.github.com/repos/{}/{}/check-runs", owner, repo);
     for attempt in 0..4u32 {
-        let resp = reqwest::Client::new().post(&url).bearer_auth(token).header("Accept", "application/vnd.github+json").json(&body).send().await?;
+        let resp = reqwest::Client::new()
+            .post(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&body)
+            .send()
+            .await?;
         if resp.status().is_success() {
             let v: serde_json::Value = resp.json().await.unwrap_or_default();
             return Ok(v.get("id").and_then(|x| x.as_i64()));
@@ -74,9 +116,24 @@ pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, t
     Ok(None)
 }
 
-pub async fn update_check_run(token: &str, owner: &str, repo: &str, run_id: i64, summary: &str) -> Result<(), reqwest::Error> {
-    let url = format!("https://api.github.com/repos/{}/{}/check-runs/{}", owner, repo, run_id);
+pub async fn update_check_run(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+    summary: &str,
+) -> Result<(), reqwest::Error> {
+    let url = format!(
+        "https://api.github.com/repos/{}/{}/check-runs/{}",
+        owner, repo, run_id
+    );
     let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary } });
-    reqwest::Client::new().patch(&url).bearer_auth(token).header("Accept", "application/vnd.github+json").json(&body).send().await?;
+    reqwest::Client::new()
+        .patch(&url)
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .json(&body)
+        .send()
+        .await?;
     Ok(())
 }

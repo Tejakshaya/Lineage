@@ -1,5 +1,5 @@
-use sqlx::SqlitePool;
 use moka::sync::Cache;
+use sqlx::SqlitePool;
 
 pub struct Storage {
     pub pool: SqlitePool,
@@ -19,11 +19,9 @@ impl Storage {
         )
         .execute(&pool)
         .await?;
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_lines_sha ON lines(sha)",
-        )
-        .execute(&pool)
-        .await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_lines_sha ON lines(sha)")
+            .execute(&pool)
+            .await?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS check_runs (name TEXT NOT NULL, sha TEXT NOT NULL, run_id INTEGER NOT NULL, PRIMARY KEY (name, sha))",
         )
@@ -67,7 +65,10 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn get_lines(&self, sha: &str) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
+    pub async fn get_lines(
+        &self,
+        sha: &str,
+    ) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
         let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
             "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
         )
@@ -83,7 +84,9 @@ impl Storage {
             .fetch_optional(&self.pool)
             .await?;
         if let Some((prev,)) = row {
-            if prev == sha { return Ok(false); }
+            if prev == sha {
+                return Ok(false);
+            }
         }
         sqlx::query("INSERT INTO debounce (pr_key, sha) VALUES (?, ?) ON CONFLICT(pr_key) DO UPDATE SET sha = excluded.sha")
             .bind(pr_key)
@@ -92,12 +95,25 @@ impl Storage {
             .await?;
         Ok(true)
     }
-    pub async fn get_check_run_id(&self, name: &str, sha: &str) -> Result<Option<i64>, sqlx::Error> {
-        let row: Option<(i64,)> = sqlx::query_as("SELECT run_id FROM check_runs WHERE name = ? AND sha = ?")
-            .bind(name).bind(sha).fetch_optional(&self.pool).await?;
+    pub async fn get_check_run_id(
+        &self,
+        name: &str,
+        sha: &str,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT run_id FROM check_runs WHERE name = ? AND sha = ?")
+                .bind(name)
+                .bind(sha)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(row.map(|r| r.0))
     }
-    pub async fn save_check_run_id(&self, name: &str, sha: &str, run_id: i64) -> Result<(), sqlx::Error> {
+    pub async fn save_check_run_id(
+        &self,
+        name: &str,
+        sha: &str,
+        run_id: i64,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query("INSERT INTO check_runs (name, sha, run_id) VALUES (?, ?, ?) ON CONFLICT(name, sha) DO UPDATE SET run_id = excluded.run_id")
             .bind(name).bind(sha).bind(run_id).execute(&self.pool).await?;
         Ok(())
@@ -121,7 +137,9 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01).await.unwrap();
+        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+            .await
+            .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "a.rs");
@@ -155,6 +173,9 @@ mod tests {
         let s = Storage::new(&url).await.unwrap();
         assert_eq!(s.get_check_run_id("Lineage", "abc").await.unwrap(), None);
         s.save_check_run_id("Lineage", "abc", 42).await.unwrap();
-        assert_eq!(s.get_check_run_id("Lineage", "abc").await.unwrap(), Some(42));
+        assert_eq!(
+            s.get_check_run_id("Lineage", "abc").await.unwrap(),
+            Some(42)
+        );
     }
 }
