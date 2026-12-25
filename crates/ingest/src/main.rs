@@ -21,6 +21,10 @@ struct Repository {
     full_name: String,
 }
 #[derive(Deserialize)]
+struct Base {
+    sha: String,
+}
+#[derive(Deserialize)]
 struct Head {
     sha: String,
 }
@@ -28,6 +32,7 @@ struct Head {
 struct PullRequest {
     number: u64,
     head: Option<Head>,
+    base: Option<Base>,
 }
 #[derive(Deserialize)]
 struct Payload {
@@ -99,6 +104,12 @@ async fn webhook(
         .and_then(|p| p.head.as_ref())
         .map(|h| h.sha.clone())
         .unwrap_or_default();
+    let base_sha = parsed
+        .pull_request
+        .as_ref()
+        .and_then(|p| p.base.as_ref())
+        .map(|b| b.sha.clone())
+        .unwrap_or_default();
     let repo = parsed
         .repository
         .as_ref()
@@ -113,7 +124,7 @@ async fn webhook(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !s0
-        .should_process(&key, &sha)
+        .should_process(&key, &sha, &base_sha)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
