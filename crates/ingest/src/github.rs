@@ -47,7 +47,7 @@ mod tests {
         assert!(make_jwt("1", "not-a-key").is_err());
     }
 }
-pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, title: &str, summary: &str) -> Result<(), reqwest::Error> {
+pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, title: &str, summary: &str) -> Result<Option<i64>, reqwest::Error> {
     let url = format!("https://api.github.com/repos/{}/{}/check-runs", owner, repo);
     let body = serde_json::json!({
         "name": title,
@@ -63,13 +63,23 @@ pub async fn create_check_run(token: &str, owner: &str, repo: &str, sha: &str, t
             .header("Accept", "application/vnd.github+json")
             .json(&body)
             .send().await?;
-        if resp.status().is_success() { return Ok(()); }
+        if resp.status().is_success() {
+            let v: serde_json::Value = resp.json().await.unwrap_or_default();
+            return Ok(v.get("id").and_then(|x| x.as_i64()));
+        }
         if resp.status().as_u16() == 429 || resp.status().as_u16() == 403 {
             let wait = 1u64 << attempt;
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
             continue;
         }
-        return Ok(());
+        return Ok(None);
     }
+    Ok(None)
+}
+
+pub async fn update_check_run(token: &str, owner: &str, repo: &str, run_id: i64, summary: &str) -> Result<(), reqwest::Error> {
+    let url = format!("https://api.github.com/repos/{}/{}/check-runs/{}", owner, repo, run_id);
+    let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary } });
+    reqwest::Client::new().patch(&url).bearer_auth(token).header("Accept", "application/vnd.github+json").json(&body).send().await?;
     Ok(())
 }
