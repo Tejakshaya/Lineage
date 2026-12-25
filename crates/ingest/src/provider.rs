@@ -1,18 +1,80 @@
 use correlator::{CoverageEntry, ProdHit};
 use serde::Deserialize;
+use std::collections::HashMap;
+
+// ---- Prometheus ----
 
 #[derive(Deserialize)]
-struct Pr {
-    data: PrData,
+struct PromResponse {
+    status: String,
+    data: PromData,
 }
+
 #[derive(Deserialize)]
-struct PrData {
-    result: Vec<PrResult>,
+struct PromData {
+    #[serde(default)]
+    result: Vec<PromResult>,
 }
+
 #[derive(Deserialize)]
-struct PrResult {
-    metric: std::collections::HashMap<String, String>,
-    value: (f64, String),
+struct PromResult {
+    metric: HashMap<String, String>,
+    #[serde(default)]
+    value: Option<(f64, String)>,
+}
+
+/// Parse a Prometheus instant-query JSON response into ProdHits.
+/// Extracts file, line, endpoints (from label), and req_per_min.
+/// Returns empty on non-success status or parse errors.
+pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
+    let mut out = Vec::new();
+    let resp: PromResponse = match serde_json::from_str(json) {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+    if resp.status != "success" {
+        return out;
+    }
+    for r in resp.data.result {
+        let file = r.metric.get("file").cloned().unwrap_or_default();
+        if file.is_empty() {
+            continue;
+        }
+        let line: usize = r
+            .metric
+            .get("line")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if line == 0 {
+            continue;
+        }
+        let rate: f64 = r
+            .value
+            .as_ref()
+            .and_then(|v| v.1.parse().ok())
+            .unwrap_or(0.0);
+        // endpoint from label (handler/path/endpoint), or empty if absent
+        let endpoint = r
+            .metric
+            .get("handler")
+            .or_else(|| r.metric.get("path"))
+            .or_else(|| r.metric.get("endpoint"))
+            .cloned()
+            .unwrap_or_default();
+        let endpoints = if endpoint.is_empty() {
+            vec![]
+        } else {
+            vec![endpoint]
+        };
+        out.push(ProdHit {
+            file,
+            line,
+            endpoints,
+            req_per_min: rate,
+            err_rate: 0.0,
+        });
+    }
+    out
 }
 
 pub async fn fetch_prometheus(base_url: &str, query: &str) -> Vec<ProdHit> {
@@ -21,28 +83,42 @@ pub async fn fetch_prometheus(base_url: &str, query: &str) -> Vec<ProdHit> {
         base_url.trim_end_matches('/'),
         urlencoding::encode(query)
     );
-    let mut out = Vec::new();
-    if let Ok(resp) = reqwest::get(&url).await {
-        if let Ok(pr) = resp.json::<Pr>().await {
-            for r in pr.data.result {
-                let file = r.metric.get("file").cloned().unwrap_or_default();
-                let line: usize = r
-                    .metric
-                    .get("line")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                let rate: f64 = r.value.1.parse().unwrap_or(0.0);
-                out.push(ProdHit {
-                    file,
-                    line,
-                    endpoints: vec![],
-                    req_per_min: rate,
-                    err_rate: 0.0,
-                });
-            }
-        }
+    match reqwest::get(&url).await {
+        Ok(resp) => match resp.text().await {
+            Ok(text) => parse_prometheus(&text),
+            Err(_) => vec![],
+        },
+        Err(_) => vec![],
     }
-    out
+}
+
+// ---- Codecov ----
+
+/// Real Codecov API v2 response shape:
+/// { "commit": { "totals": {...}, "files": { "path": { "coverage": [...], "misses": [...] } } } }
+/// We also support a simplified shape: { "entries": [{ "file", "line", "tests" }] }
+#[derive(Deserialize)]
+struct CodecovFileCoverage {
+    #[serde(default)]
+    coverage: Vec<Option<usize>>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    misses: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+struct CodecovCommit {
+    #[serde(default)]
+    files: HashMap<String, CodecovFileCoverage>,
+}
+
+#[derive(Deserialize)]
+struct CodecovResponse {
+    #[serde(default)]
+    commit: Option<CodecovCommit>,
+    // simplified shape
+    #[serde(default)]
+    entries: Vec<CEntry>,
 }
 
 #[derive(Deserialize)]
@@ -51,23 +127,129 @@ struct CEntry {
     line: usize,
     tests: Vec<String>,
 }
-#[derive(Deserialize)]
-struct CResp {
-    entries: Vec<CEntry>,
-}
 
-pub async fn fetch_codecov(base_url: &str) -> Vec<CoverageEntry> {
+/// Parse a Codecov JSON response into CoverageEntries.
+/// Supports both the real Codecov v2 shape and a simplified test shape.
+pub fn parse_codecov(json: &str) -> Vec<CoverageEntry> {
     let mut out = Vec::new();
-    if let Ok(resp) = reqwest::get(base_url).await {
-        if let Ok(c) = resp.json::<CResp>().await {
-            for e in c.entries {
-                out.push(CoverageEntry {
-                    file: e.file,
-                    line: e.line,
-                    tests: e.tests,
-                });
+    let resp: CodecovResponse = match serde_json::from_str(json) {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+
+    // simplified shape
+    for e in resp.entries {
+        out.push(CoverageEntry {
+            file: e.file,
+            line: e.line,
+            tests: e.tests,
+        });
+    }
+
+    // real Codecov v2 shape: files -> coverage lines
+    if let Some(commit) = resp.commit {
+        for (file, cov) in commit.files {
+            // coverage array: 1-based line index, value = hit count (Some) or None = not tracked
+            for (idx, hit) in cov.coverage.iter().enumerate() {
+                if hit.unwrap_or(0) > 0 {
+                    // line is covered; we don't know which tests, so use a placeholder
+                    out.push(CoverageEntry {
+                        file: file.clone(),
+                        line: idx + 1,
+                        tests: vec!["codecov".to_string()],
+                    });
+                }
             }
         }
     }
+
     out
+}
+
+pub async fn fetch_codecov(base_url: &str) -> Vec<CoverageEntry> {
+    match reqwest::get(base_url).await {
+        Ok(resp) => match resp.text().await {
+            Ok(text) => parse_codecov(&text),
+            Err(_) => vec![],
+        },
+        Err(_) => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prometheus_parses_success() {
+        let json = r#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"file":"a.rs","line":"5","handler":"/api"},"value":[1234567890.0,"10.5"]}]}}"#;
+        let hits = parse_prometheus(json);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file, "a.rs");
+        assert_eq!(hits[0].line, 5);
+        assert!((hits[0].req_per_min - 10.5).abs() < 1e-9);
+        assert_eq!(hits[0].endpoints, vec!["/api"]);
+    }
+
+    #[test]
+    fn prometheus_skips_non_success() {
+        let json = r#"{"status":"error","data":{"result":[]}}"#;
+        let hits = parse_prometheus(json);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn prometheus_skips_empty_file_or_zero_line() {
+        let json = r#"{"status":"success","data":{"result":[{"metric":{"file":"","line":"5"},"value":[0,"1"]},{"metric":{"file":"a.rs","line":"0"},"value":[0,"1"]}]}}"#;
+        let hits = parse_prometheus(json);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn prometheus_handles_missing_value() {
+        let json =
+            r#"{"status":"success","data":{"result":[{"metric":{"file":"a.rs","line":"3"}}]}}"#;
+        let hits = parse_prometheus(json);
+        assert_eq!(hits.len(), 1);
+        assert!((hits[0].req_per_min - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prometheus_parses_malformed_json() {
+        let hits = parse_prometheus("not json");
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn codecov_simplified_shape() {
+        let json = r#"{"entries":[{"file":"a.rs","line":5,"tests":["t1","t2"]}]}"#;
+        let entries = parse_codecov(json);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file, "a.rs");
+        assert_eq!(entries[0].line, 5);
+        assert_eq!(entries[0].tests, vec!["t1", "t2"]);
+    }
+
+    #[test]
+    fn codecov_real_v2_shape() {
+        let json = r#"{"commit":{"files":{"a.rs":{"coverage":[1,0,2,null],"misses":[]}}}}"#;
+        let entries = parse_codecov(json);
+        // lines 1 and 3 are covered (hit > 0), line 2 is 0 (not covered), line 4 is null (not tracked)
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].file, "a.rs");
+        assert_eq!(entries[0].line, 1);
+        assert_eq!(entries[1].line, 3);
+    }
+
+    #[test]
+    fn codecov_empty_response() {
+        let entries = parse_codecov("{}");
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn codecov_malformed_json() {
+        let entries = parse_codecov("not json");
+        assert!(entries.is_empty());
+    }
 }
