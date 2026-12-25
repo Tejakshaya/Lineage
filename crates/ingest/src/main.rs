@@ -103,14 +103,15 @@ async fn webhook(
                         let repo_name = repo.split('/').nth(1).unwrap_or("");
                         let summary = format!("{} hunks annotated", hunks.len());
                         let s = storage::Storage::new(&db_url).await.ok();
+                        let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();
                         if let Some(st) = s.as_ref() {
                             if let Ok(Some(rid)) = st.get_check_run_id("Lineage", &sha).await {
                                 let _ = github::update_check_run(&tok, owner, repo_name, rid, &summary).await;
-                            } else if let Ok(Some(rid)) = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary).await {
+                            } else if let Ok(Some(rid)) = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await {
                                 let _ = st.save_check_run_id("Lineage", &sha, rid).await;
                             }
                         } else {
-                            let _ = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary).await;
+                            let _ = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await;
                         }
                     }
                 }
