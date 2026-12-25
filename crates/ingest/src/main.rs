@@ -50,7 +50,7 @@ async fn events(
     if expected.is_empty() || p.token.as_deref() != Some(expected) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let db = p.db.unwrap_or_else(|| config.database_url.clone());
+    let db = config.database_url.clone();
     let sha = p.sha.unwrap_or_default();
 
     let stream = async_stream::stream! {
@@ -88,11 +88,10 @@ async fn events(
 #[derive(Deserialize)]
 struct EventParams {
     sha: Option<String>,
-    db: Option<String>,
     token: Option<String>,
 }
 
-#[tracing::instrument(skip(headers, body))]
+#[tracing::instrument(skip(config, headers, body))]
 async fn webhook(
     State(config): State<Config>,
     headers: axum::http::HeaderMap,
@@ -109,8 +108,9 @@ async fn webhook(
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     mac.update(body.as_bytes());
-    let expected = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
-    if expected != sig {
+    let sig_hex = sig.strip_prefix("sha256=").unwrap_or("");
+    let sig_bytes = hex::decode(sig_hex).unwrap_or_default();
+    if mac.verify_slice(&sig_bytes).is_err() {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;

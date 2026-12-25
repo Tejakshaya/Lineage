@@ -1,4 +1,4 @@
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     pub sse_token: Option<String>,
     pub database_url: String,
@@ -13,6 +13,23 @@ pub struct Config {
 }
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:///tmp/lineage.db?mode=rwc";
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("sse_token", &"[redacted]")
+            .field("database_url", &self.database_url)
+            .field("webhook_secret", &"[redacted]")
+            .field("app_id", &"[redacted]")
+            .field("private_key", &"[redacted]")
+            .field("installation_id", &"[redacted]")
+            .field("prometheus_url", &self.prometheus_url)
+            .field("prometheus_query", &self.prometheus_query)
+            .field("codecov_url", &self.codecov_url)
+            .field("codecov_token", &"[redacted]")
+            .finish()
+    }
+}
 
 impl Config {
     pub fn from_env() -> Self {
