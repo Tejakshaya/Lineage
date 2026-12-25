@@ -40,6 +40,7 @@ impl Storage {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn insert_line(
         &self,
         sha: &str,
