@@ -98,6 +98,9 @@ pub struct AnnotatedLine {
 /// Map an old line number to its new line number using diff hunks.
 /// Returns None if the line was deleted or is out of range.
 pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option<usize> {
+    if file.is_empty() {
+        return None;
+    }
     let mut offset: i64 = 0;
     for h in hunks {
         if h.old_count == 0 && h.new_count == 0 && h.old_file != h.new_file {
@@ -105,6 +108,9 @@ pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option
             if h.old_file == file {
                 return Some(old_line);
             }
+            continue;
+        }
+        if h.old_file.is_empty() {
             continue;
         }
         if h.old_file != file {
