@@ -1,4 +1,9 @@
-use axum::{extract::Query, routing::get, Router, response::sse::{Event, Sse}};
+use axum::{
+    extract::Query,
+    response::sse::{Event, Sse},
+    routing::get,
+    Router,
+};
 use futures::stream;
 use serde::Deserialize;
 use sqlx::SqlitePool;
@@ -6,7 +11,10 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 
 #[derive(Deserialize)]
-struct Params { sha: Option<String>, db: Option<String> }
+struct Params {
+    sha: Option<String>,
+    db: Option<String>,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,8 +25,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn handler(Query(p): Query<Params>) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-    let db = p.db.unwrap_or_else(|| std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into()));
+async fn handler(
+    Query(p): Query<Params>,
+) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let db = p.db.unwrap_or_else(|| {
+        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into())
+    });
     let sha = p.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
         sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
