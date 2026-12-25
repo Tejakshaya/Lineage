@@ -7,12 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiffHunk {
     pub file: String,
+    /// Path on the base (pre-PR) side — used for translation lookup.
+    pub old_file: String,
+    /// Path on the head (post-PR) side — used for output/annotations.
+    pub new_file: String,
     pub old_start: usize,
     pub new_start: usize,
     pub old_count: usize,
     pub new_count: usize,
     /// For each old line in this hunk (index = old_line - old_start),
     /// the corresponding new line. None = deleted line.
+    #[serde(default)]
     pub old_to_new: Vec<Option<usize>>,
 }
 
@@ -47,12 +52,28 @@ pub struct AnnotatedLine {
 /// to HEAD (post-PR / new) line numbers. Lines already on head are not
 /// translated (callers pass only base-sourced hits).
 ///
+/// The diff base must match the coverage/prod base/deploy SHA; if the branch
+/// or deploy moved, the mapping is unsound.
+///
 /// Map an old line number to its new line number using diff hunks.
 /// Returns None if the line was deleted or is out of range.
 pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option<usize> {
     let mut offset: i64 = 0;
     for h in hunks {
-        if h.file != file {
+        if h.old_file != file {
+            continue;
+        }
+        if h.old_count == 0 {
+            // insertion-only hunk: old_line == old_start is the line right
+            // before the insertion (unchanged); later lines shift by new_count.
+            if old_line <= h.old_start {
+                let new = old_line as i64 + offset;
+                if new < 0 {
+                    return None;
+                }
+                return Some(new as usize);
+            }
+            offset += h.new_count as i64;
             continue;
         }
         if old_line < h.old_start {
@@ -157,10 +178,11 @@ pub fn correlate(
 mod tests {
     use super::*;
 
-    // ---- DiffHunk construction helpers ----
+    // ---- DiffHunk construction helper ----
 
     fn hunk(
-        file: &str,
+        old_file: &str,
+        new_file: &str,
         old_start: usize,
         new_start: usize,
         old_count: usize,
@@ -168,7 +190,9 @@ mod tests {
         old_to_new: Vec<Option<usize>>,
     ) -> DiffHunk {
         DiffHunk {
-            file: file.into(),
+            file: new_file.into(),
+            old_file: old_file.into(),
+            new_file: new_file.into(),
             old_start,
             new_start,
             old_count,
@@ -188,14 +212,14 @@ mod tests {
     #[test]
     fn translate_before_hunk_offset() {
         // hunk at old_start=1 adds one line -> old 5 (after hunk) -> new 6
-        let hunks = vec![hunk("a.rs", 1, 1, 1, 2, vec![Some(1)])];
+        let hunks = vec![hunk("a.rs", "a.rs", 1, 1, 1, 2, vec![Some(1)])];
         assert_eq!(translate_line(&hunks, "a.rs", 5), Some(6));
     }
 
     #[test]
     fn translate_context_line_inside_hunk() {
-        // @@ -10,3 +10,3 @@  all context
         let hunks = vec![hunk(
+            "a.rs",
             "a.rs",
             10,
             10,
@@ -208,47 +232,53 @@ mod tests {
 
     #[test]
     fn translate_modified_line_inside_hunk() {
-        // @@ -5,3 +6,4 @@  old: 5(ctx) 6(del) 7(ctx)  -> new: 5(ctx) 6(add) 7(ctx) 8(ctx)
-        // old 5 -> new 5, old 6 -> None (deleted), old 7 -> new 8
-        let hunks = vec![hunk("a.rs", 5, 5, 3, 4, vec![Some(5), None, Some(8)])];
+        // old: 5(ctx) 6(mod->7) 7(ctx)  -> new: 5(ctx) 6(mod) 7(ctx) 8(ctx)
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            5,
+            5,
+            3,
+            4,
+            vec![Some(5), Some(7), Some(8)],
+        )];
         assert_eq!(translate_line(&hunks, "a.rs", 5), Some(5));
-        assert_eq!(translate_line(&hunks, "a.rs", 6), None);
+        assert_eq!(translate_line(&hunks, "a.rs", 6), Some(7));
         assert_eq!(translate_line(&hunks, "a.rs", 7), Some(8));
     }
 
     #[test]
     fn translate_deleted_line() {
-        let hunks = vec![hunk("a.rs", 10, 10, 3, 1, vec![Some(10), None, None])];
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            10,
+            10,
+            3,
+            1,
+            vec![Some(10), None, None],
+        )];
         assert_eq!(translate_line(&hunks, "a.rs", 11), None);
         assert_eq!(translate_line(&hunks, "a.rs", 12), None);
     }
 
     #[test]
     fn translate_after_hunk_cumulative_offset() {
-        // @@ -10,2 +10,4 @@  (2 old lines -> 4 new lines, +2 shift)
-        // old 12 (after hunk) -> new 14
-        let hunks = vec![hunk("a.rs", 10, 10, 2, 4, vec![Some(10), Some(11)])];
+        let hunks = vec![hunk("a.rs", "a.rs", 10, 10, 2, 4, vec![Some(10), Some(11)])];
         assert_eq!(translate_line(&hunks, "a.rs", 12), Some(14));
     }
 
     #[test]
     fn translate_line_after_deletion_shift() {
-        // @@ -5,3 +5,1 @@  (3 old -> 1 new, -2 shift)
-        // old 8 (after hunk) -> new 6
-        let hunks = vec![hunk("a.rs", 5, 5, 3, 1, vec![Some(5), None, None])];
+        let hunks = vec![hunk("a.rs", "a.rs", 5, 5, 3, 1, vec![Some(5), None, None])];
         assert_eq!(translate_line(&hunks, "a.rs", 8), Some(6));
     }
 
     #[test]
     fn translate_multiple_hunks() {
-        // hunk1: @@ -1,2 +1,3 @@ (+1 shift)
-        // hunk2: @@ -5,2 +7,2 @@ (old 5->new 7, old 6->new 8)
-        // old 3 (between hunks): new 4 (+1)
-        // old 5 (in hunk2): new 7
-        // old 9 (after both): new 10 (+1 total)
         let hunks = vec![
-            hunk("a.rs", 1, 1, 2, 3, vec![Some(1), Some(2)]),
-            hunk("a.rs", 5, 7, 2, 2, vec![Some(7), Some(8)]),
+            hunk("a.rs", "a.rs", 1, 1, 2, 3, vec![Some(1), Some(2)]),
+            hunk("a.rs", "a.rs", 5, 7, 2, 2, vec![Some(7), Some(8)]),
         ];
         assert_eq!(translate_line(&hunks, "a.rs", 3), Some(4));
         assert_eq!(translate_line(&hunks, "a.rs", 5), Some(7));
@@ -257,18 +287,58 @@ mod tests {
 
     #[test]
     fn translate_different_file_no_shift() {
-        let hunks = vec![hunk("b.rs", 10, 10, 2, 4, vec![Some(10), Some(11)])];
-        // a.rs has no hunks -> no shift
+        let hunks = vec![hunk("b.rs", "b.rs", 10, 10, 2, 4, vec![Some(10), Some(11)])];
         assert_eq!(translate_line(&hunks, "a.rs", 5), Some(5));
     }
 
     #[test]
     fn translate_out_of_range_negative() {
-        let hunks = vec![hunk("a.rs", 1, 1, 5, 0, vec![None, None, None, None, None])];
-        // all lines deleted, nothing after -> offset = -5
-        // old 1 -> None (deleted), old 6 -> new 1 (6-5)
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            1,
+            1,
+            5,
+            0,
+            vec![None, None, None, None, None],
+        )];
         assert_eq!(translate_line(&hunks, "a.rs", 1), None);
         assert_eq!(translate_line(&hunks, "a.rs", 6), Some(1));
+    }
+
+    #[test]
+    fn translate_zero_old_count_insertion_boundary() {
+        // @@ -6,0 +7,2 @@  insertion at old 6
+        // old 6 (before insertion) -> unchanged; old 7+ -> shifted by 2
+        let hunks = vec![hunk("a.rs", "a.rs", 6, 7, 0, 2, vec![])];
+        assert_eq!(translate_line(&hunks, "a.rs", 6), Some(6));
+        assert_eq!(translate_line(&hunks, "a.rs", 7), Some(9));
+    }
+
+    #[test]
+    fn translate_zero_old_count_with_prior_offset() {
+        // prior hunk +1 shift, then insertion-only hunk at old 6
+        let hunks = vec![
+            hunk("a.rs", "a.rs", 1, 1, 1, 2, vec![Some(1)]),
+            hunk("a.rs", "a.rs", 6, 7, 0, 2, vec![]),
+        ];
+        // old 3 (before insertion hunk, after prior +1): new 4
+        assert_eq!(translate_line(&hunks, "a.rs", 3), Some(4));
+        // old 6 (at insertion boundary): new 7 (6 + prior offset 1)
+        assert_eq!(translate_line(&hunks, "a.rs", 6), Some(7));
+        // old 8 (after insertion): new 11 (8 + 1 prior + 2 insertion)
+        assert_eq!(translate_line(&hunks, "a.rs", 8), Some(11));
+    }
+
+    #[test]
+    fn translate_old_file_keys_translation() {
+        // rename: old path src/a.rs, new path src/b.rs
+        let hunks = vec![hunk("src/a.rs", "src/b.rs", 1, 1, 1, 1, vec![Some(1)])];
+        // translation keys on old_file
+        assert_eq!(translate_line(&hunks, "src/a.rs", 1), Some(1));
+        // new_file is not the translation key: no hunk matches old_file="src/b.rs",
+        // so the line is returned unchanged (no shift)
+        assert_eq!(translate_line(&hunks, "src/b.rs", 1), Some(1));
     }
 
     // ---- parse_diff ----
@@ -292,7 +362,7 @@ mod tests {
         assert_eq!(h[0].old_count, 4);
         assert_eq!(h[0].new_start, 6);
         assert_eq!(h[0].new_count, 5);
-        // old 5->new 6 (ctx), old 6->None (del), old 7->new 7 (ctx), old 8->new 10 (ctx, after 2 adds)
+        // old 5->new 6 (ctx), old 6->None (del), old 7->new 7 (ctx), old 8->new 10 (ctx)
         assert_eq!(h[0].old_to_new, vec![Some(6), None, Some(7), Some(10)]);
     }
 
@@ -331,6 +401,7 @@ mod tests {
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].old_to_new, vec![None]);
     }
+
     #[test]
     fn parse_diff_multiple_hunks() {
         let diff = "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,3 @@\n line1\n+line2\n line3\n@@ -10,1 +11,1 @@\n-old\n+new\n";
@@ -356,29 +427,86 @@ mod tests {
         assert_eq!(h[0].file, "path with spaces.rs");
     }
 
+    #[test]
+    fn parse_diff_rename_old_new_paths() {
+        let diff = "diff --git a/src/a.rs b/src/b.rs\n--- a/src/a.rs\n+++ b/src/b.rs\n@@ -1,1 +1,1 @@\n-line\n+newline\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].old_file, "src/a.rs");
+        assert_eq!(h[0].new_file, "src/b.rs");
+        assert_eq!(h[0].file, "src/b.rs");
+    }
+
+    #[test]
+    fn parse_diff_unicode_path_decoded() {
+        // git quotes non-ASCII bytes as octal escapes
+        let diff = "diff --git \"a/na\\303\\257ve.rs\" \"b/na\\303\\257ve.rs\"\n@@ -1,1 +1,1 @@\n-line\n+newline\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].file, "naïve.rs");
+    }
+
+    #[test]
+    fn parse_diff_dev_null_new_file() {
+        let diff = "diff --git a/new.rs b/new.rs\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+line1\n+line2\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].old_file, "");
+        assert_eq!(h[0].new_file, "new.rs");
+        assert_eq!(h[0].old_count, 0);
+    }
+
+    #[test]
+    fn parse_diff_old_to_new_len_matches_old_count() {
+        let diff =
+            "diff --git a/a.rs b/a.rs\n@@ -5,4 +6,5 @@\n ctx1\n-del1\n ctx2\n+add1\n+add2\n ctx3\n";
+        let h = parse_diff(diff);
+        assert_eq!(h[0].old_to_new.len(), h[0].old_count);
+    }
+
+    #[test]
+    fn parse_diff_panic_safe_on_multibyte_prefix() {
+        // a hunk body line starting with a multi-byte UTF-8 byte must not panic
+        let diff = "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\noléline\n+newline\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+    }
+
     // ---- correlate end-to-end ----
 
     #[test]
     fn correlate_maps_old_hit_to_correct_new_line() {
-        // @@ -5,3 +6,4 @@  old: 5(ctx) 6(del) 7(ctx) -> new: 5(ctx) 6(add) 7(ctx) 8(ctx)
-        // coverage on old line 7 -> should land on new line 8
-        let hunks = vec![hunk("a.rs", 5, 5, 3, 4, vec![Some(5), None, Some(8)])];
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            5,
+            5,
+            3,
+            4,
+            vec![Some(5), Some(7), Some(8)],
+        )];
         let cov = vec![CoverageEntry {
             file: "a.rs".into(),
-            line: 7,
+            line: 6,
             tests: vec!["t1".into()],
         }];
         let out = correlate(&hunks, &cov, &[]);
-        // all 4 new lines appear; the one at line 8 carries the test
-        let hit = out.iter().find(|a| a.line == 8);
+        let hit = out.iter().find(|a| a.line == 7);
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().tests, vec!["t1"]);
     }
 
     #[test]
     fn correlate_drops_deleted_line_hit() {
-        // old line 6 is deleted -> its test must not appear anywhere
-        let hunks = vec![hunk("a.rs", 5, 5, 3, 4, vec![Some(5), None, Some(8)])];
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            5,
+            5,
+            3,
+            4,
+            vec![Some(5), None, Some(8)],
+        )];
         let cov = vec![CoverageEntry {
             file: "a.rs".into(),
             line: 6,
@@ -390,8 +518,7 @@ mod tests {
 
     #[test]
     fn correlate_merge_after_translation() {
-        // two coverage entries on old lines that translate to same new line
-        let hunks = vec![hunk("a.rs", 1, 1, 2, 2, vec![Some(1), Some(2)])];
+        let hunks = vec![hunk("a.rs", "a.rs", 1, 1, 2, 2, vec![Some(1), Some(2)])];
         let cov = vec![
             CoverageEntry {
                 file: "a.rs".into(),
@@ -410,10 +537,8 @@ mod tests {
 
     #[test]
     fn correlate_includes_unchanged_new_lines_from_hunks() {
-        // hunk adds new lines that have no coverage/prod -> still appear in output
-        let hunks = vec![hunk("a.rs", 1, 1, 1, 3, vec![Some(1)])];
+        let hunks = vec![hunk("a.rs", "a.rs", 1, 1, 1, 3, vec![Some(1)])];
         let out = correlate(&hunks, &[], &[]);
-        // new lines 1, 2, 3 all included
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].line, 1);
         assert_eq!(out[1].line, 2);
