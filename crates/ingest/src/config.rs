@@ -1,0 +1,135 @@
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub sse_token: Option<String>,
+    pub database_url: String,
+    pub webhook_secret: Option<String>,
+    pub app_id: Option<String>,
+    pub private_key: Option<String>,
+    pub installation_id: Option<String>,
+    pub prometheus_url: Option<String>,
+    pub codecov_url: Option<String>,
+}
+
+const DEFAULT_DATABASE_URL: &str = "sqlite:///tmp/lineage.db?mode=rwc";
+
+impl Config {
+    pub fn from_env() -> Self {
+        Self {
+            sse_token: std::env::var("SSE_TOKEN").ok(),
+            database_url: std::env::var("DATABASE_URL")
+                .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string()),
+            webhook_secret: std::env::var("WEBHOOK_SECRET").ok(),
+            app_id: std::env::var("APP_ID").ok(),
+            private_key: std::env::var("PRIVATE_KEY").ok(),
+            installation_id: std::env::var("INSTALLATION_ID").ok(),
+            prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
+            codecov_url: std::env::var("CODECOV_URL").ok(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self {
+            sse_token: Some("test-sse-token".into()),
+            database_url: DEFAULT_DATABASE_URL.to_string(),
+            webhook_secret: Some("test-webhook-secret".into()),
+            app_id: Some("test-app-id".into()),
+            private_key: Some("test-private-key".into()),
+            installation_id: Some("123".into()),
+            prometheus_url: Some("http://test-prometheus".into()),
+            codecov_url: Some("http://test-codecov".into()),
+        }
+    }
+
+    pub fn has_github_credentials(&self) -> bool {
+        self.app_id.is_some() && self.private_key.is_some() && self.installation_id.is_some()
+    }
+
+    pub fn has_prometheus(&self) -> bool {
+        self.prometheus_url.is_some()
+    }
+
+    pub fn has_codecov(&self) -> bool {
+        self.codecov_url.is_some()
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+    fn clear_env() {
+        for var in [
+            "SSE_TOKEN",
+            "DATABASE_URL",
+            "WEBHOOK_SECRET",
+            "APP_ID",
+            "PRIVATE_KEY",
+            "INSTALLATION_ID",
+            "PROMETHEUS_URL",
+            "CODECOV_URL",
+        ] {
+            std::env::remove_var(var);
+        }
+    }
+
+    #[test]
+    fn config_from_env_uses_defaults_when_vars_missing() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+        clear_env();
+        let cfg = Config::from_env();
+        assert_eq!(cfg.database_url, DEFAULT_DATABASE_URL);
+        assert!(cfg.sse_token.is_none());
+        assert!(cfg.webhook_secret.is_none());
+        assert!(!cfg.has_github_credentials());
+        assert!(!cfg.has_prometheus());
+        assert!(!cfg.has_codecov());
+    }
+
+    #[test]
+    fn config_from_env_reads_all_vars() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+        clear_env();
+        std::env::set_var("SSE_TOKEN", "tok");
+        std::env::set_var("DATABASE_URL", "sqlite://test.db");
+        std::env::set_var("WEBHOOK_SECRET", "sec");
+        std::env::set_var("APP_ID", "aid");
+        std::env::set_var("PRIVATE_KEY", "pk");
+        std::env::set_var("INSTALLATION_ID", "42");
+        std::env::set_var("PROMETHEUS_URL", "http://prom");
+        std::env::set_var("CODECOV_URL", "http://cov");
+        let cfg = Config::from_env();
+        assert_eq!(cfg.sse_token, Some("tok".into()));
+        assert_eq!(cfg.database_url, "sqlite://test.db");
+        assert_eq!(cfg.webhook_secret, Some("sec".into()));
+        assert_eq!(cfg.app_id, Some("aid".into()));
+        assert_eq!(cfg.private_key, Some("pk".into()));
+        assert_eq!(cfg.installation_id, Some("42".into()));
+        assert_eq!(cfg.prometheus_url, Some("http://prom".into()));
+        assert_eq!(cfg.codecov_url, Some("http://cov".into()));
+        assert!(cfg.has_github_credentials());
+        assert!(cfg.has_prometheus());
+        assert!(cfg.has_codecov());
+        clear_env();
+    }
+
+    #[test]
+    fn config_for_test_has_all_fields() {
+        let cfg = Config::for_test();
+        assert_eq!(cfg.sse_token, Some("test-sse-token".into()));
+        assert_eq!(cfg.database_url, DEFAULT_DATABASE_URL);
+        assert_eq!(cfg.webhook_secret, Some("test-webhook-secret".into()));
+        assert!(cfg.has_github_credentials());
+        assert!(cfg.has_prometheus());
+        assert!(cfg.has_codecov());
+    }
+}

@@ -1,12 +1,14 @@
+mod config;
 mod github;
 mod provider;
 use axum::{
-    extract::Query,
+    extract::{Query, State},
     http::StatusCode,
     response::sse::{Event, Sse},
     routing::{get, post},
     Router,
 };
+use config::Config;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -28,22 +30,21 @@ struct PullRequest {
     head: Option<Head>,
 }
 #[derive(Deserialize)]
-struct EventParams {
-    sha: Option<String>,
-    db: Option<String>,
-    token: Option<String>,
+struct Payload {
+    action: Option<String>,
+    repository: Option<Repository>,
+    pull_request: Option<PullRequest>,
 }
 
 async fn events(
+    State(config): State<Config>,
     Query(p): Query<EventParams>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let expected = std::env::var("SSE_TOKEN").unwrap_or_default();
-    if expected.is_empty() || p.token.as_deref() != Some(&expected) {
+    let expected = config.sse_token.as_deref().unwrap_or_default();
+    if expected.is_empty() || p.token.as_deref() != Some(expected) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let db = p.db.unwrap_or_else(|| {
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into())
-    });
+    let db = p.db.unwrap_or_else(|| config.database_url.clone());
     let sha = p.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
         sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
@@ -62,15 +63,20 @@ async fn events(
     }).collect();
     Ok(Sse::new(futures::stream::iter(events)))
 }
+
 #[derive(Deserialize)]
-struct Payload {
-    action: Option<String>,
-    repository: Option<Repository>,
-    pull_request: Option<PullRequest>,
+struct EventParams {
+    sha: Option<String>,
+    db: Option<String>,
+    token: Option<String>,
 }
 
-async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusCode, StatusCode> {
-    let secret = std::env::var("WEBHOOK_SECRET").unwrap_or_default();
+async fn webhook(
+    State(config): State<Config>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Result<StatusCode, StatusCode> {
+    let secret = config.webhook_secret.as_deref().unwrap_or_default();
     if secret.is_empty() {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
@@ -103,9 +109,7 @@ async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusC
         repo,
         parsed.pull_request.as_ref().map(|p| p.number).unwrap_or(0)
     );
-    let db_url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
-    let s0 = storage::Storage::new(&db_url)
+    let s0 = storage::Storage::new(&config.database_url)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !s0
@@ -115,13 +119,17 @@ async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusC
     {
         return Ok(StatusCode::OK);
     }
-    if let (Ok(app_id), Ok(pem), Ok(inst)) = (
-        std::env::var("APP_ID"),
-        std::env::var("PRIVATE_KEY"),
-        std::env::var("INSTALLATION_ID"),
-    ) {
-        if let Ok(jwt) = github::make_jwt(&app_id, &pem) {
-            let inst: u64 = inst.parse().unwrap_or(0);
+    if config.has_github_credentials() {
+        if let Ok(jwt) = github::make_jwt(
+            config.app_id.as_deref().unwrap_or(""),
+            config.private_key.as_deref().unwrap_or(""),
+        ) {
+            let inst: u64 = config
+                .installation_id
+                .as_deref()
+                .unwrap_or_default()
+                .parse()
+                .unwrap_or(0);
             let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
             tokio::spawn(async move {
                 if let Ok(tok) = github::installation_token(&jwt, inst).await {
@@ -134,20 +142,23 @@ async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusC
                     .await
                     {
                         let hunks = correlator::parse_diff(&diff);
-                        let db_url = std::env::var("DATABASE_URL")
-                            .unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
-                        let prod_hits = if let Ok(prom) = std::env::var("PROMETHEUS_URL") {
-                            provider::fetch_prometheus(&prom, "up").await
+                        let prod_hits = if config.has_prometheus() {
+                            provider::fetch_prometheus(
+                                config.prometheus_url.as_deref().unwrap_or(""),
+                                "up",
+                            )
+                            .await
                         } else {
                             vec![]
                         };
-                        let cov = if let Ok(url) = std::env::var("CODECOV_URL") {
-                            provider::fetch_codecov(&url).await
+                        let cov = if config.has_codecov() {
+                            provider::fetch_codecov(config.codecov_url.as_deref().unwrap_or(""))
+                                .await
                         } else {
                             vec![]
                         };
                         let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
-                        if let Ok(s) = storage::Storage::new(&db_url).await {
+                        if let Ok(s) = storage::Storage::new(&config.database_url).await {
                             for a in &annotated {
                                 let _ = s
                                     .insert_line(
@@ -165,7 +176,7 @@ async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusC
                         let owner = repo.split('/').next().unwrap_or("");
                         let repo_name = repo.split('/').nth(1).unwrap_or("");
                         let summary = format!("{} hunks annotated", hunks.len());
-                        let s = storage::Storage::new(&db_url).await.ok();
+                        let s = storage::Storage::new(&config.database_url).await.ok();
                         let anns: Vec<(&str, i64, &str)> = annotated
                             .iter()
                             .take(50)
@@ -200,10 +211,12 @@ async fn webhook(headers: axum::http::HeaderMap, body: String) -> Result<StatusC
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
+    let config = Config::from_env();
     let app = Router::new()
         .route("/webhook", post(webhook))
         .route("/events", get(events))
-        .route("/health", get(|| async { "ok" }));
+        .route("/health", get(|| async { "ok" }))
+        .with_state(config);
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -217,8 +230,6 @@ mod tests {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn compute_signature(secret: &str, body: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(body.as_bytes());
@@ -227,34 +238,32 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_missing_secret_returns_500() {
-        let _guard = ENV_MUTEX.lock().unwrap();
-        std::env::remove_var("WEBHOOK_SECRET");
+        let config = Config {
+            webhook_secret: None,
+            ..Config::for_test()
+        };
         let headers = HeaderMap::new();
-        let result = webhook(headers, "{}".to_string()).await;
+        let result = webhook(State(config), headers, "{}".to_string()).await;
         assert_eq!(result, Err(StatusCode::INTERNAL_SERVER_ERROR));
     }
 
     #[tokio::test]
     async fn webhook_invalid_signature_returns_401() {
-        let _guard = ENV_MUTEX.lock().unwrap();
-        std::env::set_var("WEBHOOK_SECRET", "test-secret");
+        let config = Config::for_test();
         let mut headers = HeaderMap::new();
         headers.insert("x-hub-signature-256", "sha256=bad".parse().unwrap());
-        let result = webhook(headers, "{}".to_string()).await;
+        let result = webhook(State(config), headers, "{}".to_string()).await;
         assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
-        std::env::remove_var("WEBHOOK_SECRET");
     }
 
     #[tokio::test]
     async fn webhook_valid_signature_not_401() {
-        let _guard = ENV_MUTEX.lock().unwrap();
-        std::env::set_var("WEBHOOK_SECRET", "test-secret");
+        let config = Config::for_test();
         let body = r#"{"action":"opened"}"#;
-        let sig = compute_signature("test-secret", body);
+        let sig = compute_signature("test-webhook-secret", body);
         let mut headers = HeaderMap::new();
         headers.insert("x-hub-signature-256", sig.parse().unwrap());
-        let result = webhook(headers, body.to_string()).await;
+        let result = webhook(State(config), headers, body.to_string()).await;
         assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
-        std::env::remove_var("WEBHOOK_SECRET");
     }
 }
