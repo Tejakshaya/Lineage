@@ -10,6 +10,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use storage::Storage;
 
 #[derive(Deserialize)]
 struct Params {
@@ -62,19 +63,13 @@ async fn handler(
     let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
 
     let stream = async_stream::stream! {
-        let pool = SqlitePool::connect(&db).await.ok();
+        let storage = Storage::new(&db).await.ok();
         let mut last_count: usize = 0;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
             interval.tick().await;
-            if let Some(pool) = &pool {
-                let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
-                    "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
-                )
-                .bind(&sha)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
+            if let Some(storage) = &storage {
+                let rows = storage.get_lines(&sha).await.unwrap_or_default();
                 if rows.len() != last_count {
                     for r in &rows {
                         let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
@@ -96,7 +91,6 @@ async fn handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::SqlitePool;
     use tempfile::NamedTempFile;
 
     async fn setup_db() -> (NamedTempFile, String) {
