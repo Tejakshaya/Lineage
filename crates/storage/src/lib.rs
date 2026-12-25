@@ -28,7 +28,7 @@ impl Storage {
         .execute(&pool)
         .await?;
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL, base_sha TEXT NOT NULL DEFAULT '')",
         )
         .execute(&pool)
         .await?;
@@ -78,19 +78,26 @@ impl Storage {
         Ok(rows)
     }
 
-    pub async fn should_process(&self, pr_key: &str, sha: &str) -> Result<bool, sqlx::Error> {
-        let row: Option<(String,)> = sqlx::query_as("SELECT sha FROM debounce WHERE pr_key = ?")
-            .bind(pr_key)
-            .fetch_optional(&self.pool)
-            .await?;
-        if let Some((prev,)) = row {
-            if prev == sha {
+    pub async fn should_process(
+        &self,
+        pr_key: &str,
+        sha: &str,
+        base_sha: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT sha, base_sha FROM debounce WHERE pr_key = ?")
+                .bind(pr_key)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some((prev_sha, prev_base)) = row {
+            if prev_sha == sha && prev_base == base_sha {
                 return Ok(false);
             }
         }
-        sqlx::query("INSERT INTO debounce (pr_key, sha) VALUES (?, ?) ON CONFLICT(pr_key) DO UPDATE SET sha = excluded.sha")
+        sqlx::query("INSERT INTO debounce (pr_key, sha, base_sha) VALUES (?, ?, ?) ON CONFLICT(pr_key) DO UPDATE SET sha = excluded.sha, base_sha = excluded.base_sha")
             .bind(pr_key)
             .bind(sha)
+            .bind(base_sha)
             .execute(&self.pool)
             .await?;
         Ok(true)
@@ -161,9 +168,10 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        assert!(s.should_process("k", "abc").await.unwrap());
-        assert!(!s.should_process("k", "abc").await.unwrap());
-        assert!(s.should_process("k", "def").await.unwrap());
+        assert!(s.should_process("k", "abc", "base1").await.unwrap());
+        assert!(!s.should_process("k", "abc", "base1").await.unwrap());
+        assert!(s.should_process("k", "def", "base1").await.unwrap());
+        assert!(s.should_process("k", "abc", "base2").await.unwrap());
     }
 
     #[tokio::test]
