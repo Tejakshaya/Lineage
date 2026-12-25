@@ -1,5 +1,7 @@
 mod parse;
+mod symbol;
 pub use parse::parse_diff;
+pub use symbol::{anchor_by_symbol, translate_line_or_anchor};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
