@@ -2,6 +2,7 @@ use crate::DiffHunk;
 use regex::Regex;
 
 pub fn parse_diff(diff: &str) -> Vec<DiffHunk> {
+    tracing::debug!(diff_len = diff.len(), "parsing diff");
     let re_hunk = Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap();
 
     let mut hunks: Vec<DiffHunk> = Vec::new();

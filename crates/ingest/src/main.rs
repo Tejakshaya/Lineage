@@ -76,6 +76,7 @@ struct EventParams {
     token: Option<String>,
 }
 
+#[tracing::instrument(skip(headers, body))]
 async fn webhook(
     State(config): State<Config>,
     headers: axum::http::HeaderMap,
