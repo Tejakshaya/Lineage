@@ -1,5 +1,6 @@
 use axum::{
     extract::Query,
+    http::StatusCode,
     response::sse::{Event, Sse},
     routing::get,
     Router,
@@ -13,7 +14,7 @@ use std::net::SocketAddr;
 #[derive(Deserialize)]
 struct Params {
     sha: Option<String>,
-    db: Option<String>,
+    token: Option<String>,
 }
 
 #[tokio::main]
@@ -26,9 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn fetch_lines(params: Params) -> Vec<Result<Event, Infallible>> {
-    let db = params.db.unwrap_or_else(|| {
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into())
-    });
+    let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
     let sha = params.sha.unwrap_or_default();
     let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
         sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
@@ -54,9 +53,13 @@ async fn fetch_lines(params: Params) -> Vec<Result<Event, Infallible>> {
 
 async fn handler(
     Query(p): Query<Params>,
-) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    let expected = std::env::var("SSE_TOKEN").unwrap_or_default();
+    if expected.is_empty() || p.token.as_deref() != Some(&expected) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let events = fetch_lines(p).await;
-    Sse::new(stream::iter(events))
+    Ok(Sse::new(stream::iter(events)))
 }
 
 #[cfg(test)]
@@ -82,6 +85,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_lines_returns_stored_lines() {
         let (_file, url) = setup_db().await;
+        std::env::set_var("DATABASE_URL", &url);
         let pool = SqlitePool::connect(&url).await.unwrap();
         sqlx::query("INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind("abc")
@@ -98,7 +102,7 @@ mod tests {
 
         let params = Params {
             sha: Some("abc".into()),
-            db: Some(url),
+            token: None,
         };
         let events = fetch_lines(params).await;
         assert_eq!(events.len(), 1);
@@ -108,9 +112,10 @@ mod tests {
     #[tokio::test]
     async fn fetch_lines_returns_empty_for_unknown_sha() {
         let (_file, url) = setup_db().await;
+        std::env::set_var("DATABASE_URL", &url);
         let params = Params {
             sha: Some("nonexistent".into()),
-            db: Some(url),
+            token: None,
         };
         let events = fetch_lines(params).await;
         assert!(events.is_empty());

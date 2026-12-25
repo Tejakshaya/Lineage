@@ -7,7 +7,7 @@ pub struct Storage {
 }
 
 impl Storage {
-    #[tracing::instrument]
+    #[tracing::instrument(skip(db_url))]
     pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
         let pool = SqlitePool::connect(db_url).await?;
         sqlx::query(
