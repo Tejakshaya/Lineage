@@ -8,6 +8,7 @@ pub struct Config {
     pub installation_id: Option<String>,
     pub prometheus_url: Option<String>,
     pub codecov_url: Option<String>,
+    pub codecov_token: Option<String>,
 }
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:///tmp/lineage.db?mode=rwc";
@@ -24,6 +25,7 @@ impl Config {
             installation_id: std::env::var("INSTALLATION_ID").ok(),
             prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
+            codecov_token: std::env::var("CODECOV_TOKEN").ok(),
         }
     }
 
@@ -38,6 +40,7 @@ impl Config {
             installation_id: Some("123".into()),
             prometheus_url: Some("http://test-prometheus".into()),
             codecov_url: Some("http://test-codecov".into()),
+            codecov_token: Some("test-codecov-token".into()),
         }
     }
 
@@ -77,6 +80,7 @@ mod tests {
             "INSTALLATION_ID",
             "PROMETHEUS_URL",
             "CODECOV_URL",
+            "CODECOV_TOKEN",
         ] {
             std::env::remove_var(var);
         }
@@ -107,6 +111,7 @@ mod tests {
         std::env::set_var("INSTALLATION_ID", "42");
         std::env::set_var("PROMETHEUS_URL", "http://prom");
         std::env::set_var("CODECOV_URL", "http://cov");
+        std::env::set_var("CODECOV_TOKEN", "covtok");
         let cfg = Config::from_env();
         assert_eq!(cfg.sse_token, Some("tok".into()));
         assert_eq!(cfg.database_url, "sqlite://test.db");
@@ -116,6 +121,7 @@ mod tests {
         assert_eq!(cfg.installation_id, Some("42".into()));
         assert_eq!(cfg.prometheus_url, Some("http://prom".into()));
         assert_eq!(cfg.codecov_url, Some("http://cov".into()));
+        assert_eq!(cfg.codecov_token, Some("covtok".into()));
         assert!(cfg.has_github_credentials());
         assert!(cfg.has_prometheus());
         assert!(cfg.has_codecov());
