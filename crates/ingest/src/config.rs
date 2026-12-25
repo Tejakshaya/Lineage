@@ -7,6 +7,7 @@ pub struct Config {
     pub private_key: Option<String>,
     pub installation_id: Option<String>,
     pub prometheus_url: Option<String>,
+    pub prometheus_query: Option<String>,
     pub codecov_url: Option<String>,
     pub codecov_token: Option<String>,
 }
@@ -24,6 +25,7 @@ impl Config {
             private_key: std::env::var("PRIVATE_KEY").ok(),
             installation_id: std::env::var("INSTALLATION_ID").ok(),
             prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
+            prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
             codecov_token: std::env::var("CODECOV_TOKEN").ok(),
         }
@@ -39,6 +41,7 @@ impl Config {
             private_key: Some("test-private-key".into()),
             installation_id: Some("123".into()),
             prometheus_url: Some("http://test-prometheus".into()),
+            prometheus_query: Some("rate(http_requests_total[5m])".into()),
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
         }
@@ -79,6 +82,7 @@ mod tests {
             "PRIVATE_KEY",
             "INSTALLATION_ID",
             "PROMETHEUS_URL",
+            "PROMETHEUS_QUERY",
             "CODECOV_URL",
             "CODECOV_TOKEN",
         ] {

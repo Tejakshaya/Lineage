@@ -52,25 +52,37 @@ async fn events(
     }
     let db = p.db.unwrap_or_else(|| config.database_url.clone());
     let sha = p.sha.unwrap_or_default();
-    let rows = if let Ok(pool) = SqlitePool::connect(&db).await {
-        sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
-            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
-        )
-        .bind(&sha)
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default()
-    } else {
-        vec![]
+
+    let stream = async_stream::stream! {
+        let pool = SqlitePool::connect(&db).await.ok();
+        let mut last_count: usize = 0;
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            interval.tick().await;
+            if let Some(pool) = &pool {
+                let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
+                    "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
+                )
+                .bind(&sha)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                if rows.len() != last_count {
+                    for r in &rows {
+                        let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+                        yield Ok(Event::default().data(json.to_string()));
+                    }
+                    last_count = rows.len();
+                } else {
+                    yield Ok(Event::default().comment("keep-alive"));
+                }
+            } else {
+                yield Ok(Event::default().comment("keep-alive"));
+            }
+        }
     };
-    let events: Vec<Result<Event, Infallible>> = rows
-        .into_iter()
-        .map(|r| {
-            let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
-            Ok(Event::default().data(json.to_string()))
-        })
-        .collect();
-    Ok(Sse::new(futures::stream::iter(events)))
+
+    Ok(Sse::new(stream))
 }
 
 #[derive(Deserialize)]
@@ -177,7 +189,10 @@ async fn webhook(
                             let prod_hits = if config.has_prometheus() {
                                 provider::fetch_prometheus(
                                     config.prometheus_url.as_deref().unwrap_or(""),
-                                    "up",
+                                    config
+                                        .prometheus_query
+                                        .as_deref()
+                                        .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"),
                                 )
                                 .await
                             } else {
