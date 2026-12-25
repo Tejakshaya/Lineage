@@ -36,28 +36,10 @@ struct CheckSuite {
 }
 
 #[derive(Deserialize)]
-struct Head {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct Base {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct PullRequest {
-    number: u64,
-    head: Option<Head>,
-    base: Option<Base>,
-}
-
-#[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
     repository: Option<Repository>,
     check_suite: Option<CheckSuite>,
-    pull_request: Option<PullRequest>,
 }
 
 async fn events(
@@ -146,7 +128,11 @@ async fn webhook(
         .as_ref()
         .map(|r| r.full_name.clone())
         .unwrap_or_default();
-    let pr_numbers: Vec<u64> = check_suite.pull_requests.iter().map(|pr| pr.number).collect();
+    let pr_numbers: Vec<u64> = check_suite
+        .pull_requests
+        .iter()
+        .map(|pr| pr.number)
+        .collect();
     if pr_numbers.is_empty() {
         return Ok(StatusCode::OK);
     }
@@ -198,8 +184,14 @@ async fn webhook(
                                 vec![]
                             };
                             let cov = if config.has_codecov() {
-                                provider::fetch_codecov(config.codecov_url.as_deref().unwrap_or(""))
-                                    .await
+                                provider::fetch_codecov(
+                                    config.codecov_url.as_deref().unwrap_or(""),
+                                    repo_clone.split('/').next().unwrap_or(""),
+                                    repo_clone.split('/').nth(1).unwrap_or(""),
+                                    &sha_clone,
+                                    config.codecov_token.as_deref(),
+                                )
+                                .await
                             } else {
                                 vec![]
                             };
@@ -237,13 +229,7 @@ async fn webhook(
                                     )
                                     .await;
                                 } else if let Ok(Some(rid)) = github::create_check_run(
-                                    &tok,
-                                    owner,
-                                    repo_name,
-                                    &sha_clone,
-                                    "Lineage",
-                                    &summary,
-                                    &anns,
+                                    &tok, owner, repo_name, &sha_clone, "Lineage", &summary, &anns,
                                 )
                                 .await
                                 {
@@ -251,13 +237,7 @@ async fn webhook(
                                 }
                             } else {
                                 let _ = github::create_check_run(
-                                    &tok,
-                                    owner,
-                                    repo_name,
-                                    &sha_clone,
-                                    "Lineage",
-                                    &summary,
-                                    &anns,
+                                    &tok, owner, repo_name, &sha_clone, "Lineage", &summary, &anns,
                                 )
                                 .await;
                             }

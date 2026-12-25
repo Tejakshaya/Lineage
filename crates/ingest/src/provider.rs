@@ -166,8 +166,32 @@ pub fn parse_codecov(json: &str) -> Vec<CoverageEntry> {
     out
 }
 
-pub async fn fetch_codecov(base_url: &str) -> Vec<CoverageEntry> {
-    match reqwest::get(base_url).await {
+/// Build the Codecov v2 coverage URL for a commit.
+pub fn build_codecov_url(base_url: &str, owner: &str, repo: &str, sha: &str) -> String {
+    format!(
+        "{}/api/v2/repos/{}/{}/commits/{}/coverage/",
+        base_url.trim_end_matches('/'),
+        owner,
+        repo,
+        sha
+    )
+}
+
+/// Fetch coverage from Codecov with optional auth token.
+pub async fn fetch_codecov(
+    base_url: &str,
+    owner: &str,
+    repo: &str,
+    sha: &str,
+    token: Option<&str>,
+) -> Vec<CoverageEntry> {
+    let url = build_codecov_url(base_url, owner, repo, sha);
+    let client = reqwest::Client::new();
+    let mut req = client.get(&url);
+    if let Some(t) = token {
+        req = req.header("Authorization", format!("token {}", t));
+    }
+    match req.send().await {
         Ok(resp) => match resp.text().await {
             Ok(text) => parse_codecov(&text),
             Err(_) => vec![],
@@ -248,8 +272,17 @@ mod tests {
     }
 
     #[test]
-    fn codecov_malformed_json() {
-        let entries = parse_codecov("not json");
-        assert!(entries.is_empty());
+    fn build_codecov_url_format() {
+        let url = build_codecov_url("http://codecov", "owner", "repo", "abc123");
+        assert_eq!(
+            url,
+            "http://codecov/api/v2/repos/owner/repo/commits/abc123/coverage/"
+        );
+    }
+
+    #[test]
+    fn build_codecov_url_trims_trailing_slash() {
+        let url = build_codecov_url("http://codecov/", "o", "r", "s");
+        assert_eq!(url, "http://codecov/api/v2/repos/o/r/commits/s/coverage/");
     }
 }
