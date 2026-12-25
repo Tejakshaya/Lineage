@@ -25,7 +25,7 @@ impl Storage {
         .execute(&pool)
         .await?;
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS check_runs (name TEXT NOT NULL, sha TEXT NOT NULL, run_id INTEGER NOT NULL, PRIMARY KEY (name, sha))",
         )
         .execute(&pool)
         .await?;
@@ -85,6 +85,16 @@ impl Storage {
             .execute(&self.pool)
             .await?;
         Ok(true)
+    }
+    pub async fn get_check_run_id(&self, name: &str, sha: &str) -> Result<Option<i64>, sqlx::Error> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT run_id FROM check_runs WHERE name = ? AND sha = ?")
+            .bind(name).bind(sha).fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| r.0))
+    }
+    pub async fn save_check_run_id(&self, name: &str, sha: &str, run_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO check_runs (name, sha, run_id) VALUES (?, ?, ?) ON CONFLICT(name, sha) DO UPDATE SET run_id = excluded.run_id")
+            .bind(name).bind(sha).bind(run_id).execute(&self.pool).await?;
+        Ok(())
     }
     pub fn cache_get(&self, key: &str) -> Option<String> {
         self.cache.get(key)
