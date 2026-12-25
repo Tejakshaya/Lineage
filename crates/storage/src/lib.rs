@@ -29,6 +29,11 @@ impl Storage {
         )
         .execute(&pool)
         .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS debounce (pr_key TEXT PRIMARY KEY, sha TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self {
             pool,
             cache: Cache::new(10_000),
@@ -130,5 +135,25 @@ mod tests {
         let s = Storage::new(&url).await.unwrap();
         s.cache_set("k".into(), "v".into());
         assert_eq!(s.cache_get("k"), Some("v".into()));
+    }
+
+    #[tokio::test]
+    async fn debounce_idempotent() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        assert!(s.should_process("k", "abc").await.unwrap());
+        assert!(!s.should_process("k", "abc").await.unwrap());
+        assert!(s.should_process("k", "def").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn check_run_idempotent() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        assert_eq!(s.get_check_run_id("Lineage", "abc").await.unwrap(), None);
+        s.save_check_run_id("Lineage", "abc", 42).await.unwrap();
+        assert_eq!(s.get_check_run_id("Lineage", "abc").await.unwrap(), Some(42));
     }
 }
