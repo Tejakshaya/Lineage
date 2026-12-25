@@ -2,9 +2,9 @@ mod parse;
 pub use parse::parse_diff;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DiffHunk {
     pub file: String,
     /// Path on the base (pre-PR) side — used for translation lookup.
@@ -19,6 +19,46 @@ pub struct DiffHunk {
     /// the corresponding new line. None = deleted line.
     #[serde(default)]
     pub old_to_new: Vec<Option<usize>>,
+}
+
+#[derive(Deserialize)]
+struct DiffHunkRaw {
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    old_file: Option<String>,
+    #[serde(default)]
+    new_file: Option<String>,
+    old_start: usize,
+    new_start: usize,
+    old_count: usize,
+    new_count: usize,
+    #[serde(default)]
+    old_to_new: Vec<Option<usize>>,
+}
+
+impl<'de> Deserialize<'de> for DiffHunk {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = DiffHunkRaw::deserialize(deserializer)?;
+        let old_file = raw.old_file.or(raw.file.clone()).unwrap_or_default();
+        let new_file = raw
+            .new_file
+            .or(raw.file)
+            .unwrap_or_else(|| old_file.clone());
+        Ok(DiffHunk {
+            file: new_file.clone(),
+            old_file,
+            new_file,
+            old_start: raw.old_start,
+            new_start: raw.new_start,
+            old_count: raw.old_count,
+            new_count: raw.new_count,
+            old_to_new: raw.old_to_new,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +100,13 @@ pub struct AnnotatedLine {
 pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option<usize> {
     let mut offset: i64 = 0;
     for h in hunks {
+        if h.old_count == 0 && h.new_count == 0 && h.old_file != h.new_file {
+            // synthetic hunk for a pure rename: content is unchanged, so lines map by identity
+            if h.old_file == file {
+                return Some(old_line);
+            }
+            continue;
+        }
         if h.old_file != file {
             continue;
         }
@@ -103,13 +150,25 @@ pub fn correlate(
     coverage: &[CoverageEntry],
     prod: &[ProdHit],
 ) -> Vec<AnnotatedLine> {
+    // Map base paths to head paths so coverage/prod keys match output lines.
+    let mut old_to_new: HashMap<&str, &str> = HashMap::new();
+    for h in hunks {
+        if !h.old_file.is_empty() {
+            old_to_new.insert(h.old_file.as_str(), h.new_file.as_str());
+        }
+    }
+
     // index coverage/prod by (file, new_line) after translation
     let mut cov_map: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
     for c in coverage {
+        let new_file = old_to_new
+            .get(c.file.as_str())
+            .copied()
+            .unwrap_or(c.file.as_str());
         // translate old line -> new line using hunks for that file
         if let Some(new_line) = translate_line(hunks, &c.file, c.line) {
             cov_map
-                .entry((c.file.clone(), new_line))
+                .entry((new_file.to_string(), new_line))
                 .or_default()
                 .extend(c.tests.clone());
         }
@@ -117,10 +176,14 @@ pub fn correlate(
     // aggregate prod hits per (file,new_line): merge endpoints, sum req, max err
     let mut prod_map: BTreeMap<(String, usize), ProdHit> = BTreeMap::new();
     for p in prod {
+        let new_file = old_to_new
+            .get(p.file.as_str())
+            .copied()
+            .unwrap_or(p.file.as_str());
         if let Some(new_line) = translate_line(hunks, &p.file, p.line) {
-            let key = (p.file.clone(), new_line);
+            let key = (new_file.to_string(), new_line);
             let entry = prod_map.entry(key).or_insert_with(|| ProdHit {
-                file: p.file.clone(),
+                file: new_file.to_string(),
                 line: new_line,
                 endpoints: vec![],
                 req_per_min: 0.0,
@@ -148,7 +211,7 @@ pub fn correlate(
     }
     for h in hunks {
         for l in h.new_start..(h.new_start + h.new_count) {
-            keys.insert((h.file.clone(), l));
+            keys.insert((h.new_file.clone(), l));
         }
     }
 
@@ -198,6 +261,14 @@ mod tests {
             old_count,
             new_count,
             old_to_new,
+        }
+    }
+
+    fn cov(file: &str, line: usize, tests: &[&str]) -> CoverageEntry {
+        CoverageEntry {
+            file: file.into(),
+            line,
+            tests: tests.iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -399,7 +470,7 @@ mod tests {
         let diff = "diff --git a/a.rs b/a.rs\r\n@@ -1,1 +1,1 @@\r\n-line\r\n+newline\r\n";
         let h = parse_diff(diff);
         assert_eq!(h.len(), 1);
-        assert_eq!(h[0].old_to_new, vec![None]);
+        assert_eq!(h[0].old_to_new, vec![Some(1)]);
     }
 
     #[test]
@@ -408,15 +479,15 @@ mod tests {
         let h = parse_diff(diff);
         assert_eq!(h.len(), 2);
         assert_eq!(h[0].old_to_new, vec![Some(1), Some(3)]);
-        assert_eq!(h[1].old_to_new, vec![None]);
+        assert_eq!(h[1].old_to_new, vec![Some(11)]);
     }
 
     #[test]
     fn parse_diff_no_newline_marker() {
-        let diff = "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,2 @@\n-line\n+newline\n\\ No newline at end of file\n";
+        let diff = "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n-line\n+newline\n\\ No newline at end of file\n";
         let h = parse_diff(diff);
         assert_eq!(h.len(), 1);
-        assert_eq!(h[0].old_to_new, vec![None]);
+        assert_eq!(h[0].old_to_new, vec![Some(1)]);
     }
 
     #[test]
@@ -472,6 +543,60 @@ mod tests {
         assert_eq!(h.len(), 1);
     }
 
+    #[test]
+    fn parse_diff_replacement_at_hunk_end_pairs() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n ctx1\n-old\n+new\n";
+        let h = parse_diff(diff);
+        assert_eq!(h[0].old_to_new, vec![Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn parse_diff_insertion_before_replacement_pairs() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@\n+new0\n-old1\n+new1\n ctx2\n ctx3\n";
+        let h = parse_diff(diff);
+        assert_eq!(h[0].old_to_new, vec![Some(2), Some(3), Some(4)]);
+    }
+
+    #[test]
+    fn parse_diff_quoted_hex_and_spaces() {
+        let hex = "diff --git a/x b/y\n--- \"a/\\x41.rs\"\n+++ \"b/\\x41.rs\"\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+        let h = parse_diff(hex);
+        assert_eq!(h[0].old_file, "A.rs");
+        assert_eq!(h[0].new_file, "A.rs");
+
+        let spaces = "diff --git a/ lead.rs b/ lead.rs\n--- a/ lead.rs\n+++ b/ lead.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+        let h = parse_diff(spaces);
+        assert_eq!(h[0].old_file, " lead.rs");
+        assert_eq!(h[0].new_file, " lead.rs");
+    }
+
+    #[test]
+    fn parse_diff_quoted_diff_git_rename_fallback() {
+        let diff = "diff --git \"a/src/a.rs\" \"b/src/b.rs\"\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+        let h = parse_diff(diff);
+        assert_eq!(h[0].old_file, "src/a.rs");
+        assert_eq!(h[0].new_file, "src/b.rs");
+    }
+
+    #[test]
+    fn parse_diff_malformed_counts_do_not_panic() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,3 @@\n-a\n-b\n+c\n+d\ne\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn parse_diff_pure_rename_yields_zero_count_hunk() {
+        let diff = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].old_file, "old.rs");
+        assert_eq!(h[0].new_file, "new.rs");
+        assert_eq!(h[0].old_count, 0);
+        assert_eq!(h[0].new_count, 0);
+        assert!(h[0].old_to_new.is_empty());
+    }
+
     // ---- correlate end-to-end ----
 
     #[test]
@@ -494,6 +619,27 @@ mod tests {
         let hit = out.iter().find(|a| a.line == 7);
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().tests, vec!["t1"]);
+    }
+
+    #[test]
+    fn correlate_modified_line_at_hunk_end() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n ctx1\n-old\n+new\n";
+        let h = parse_diff(diff);
+        let out = correlate(&h, &[cov("a.rs", 2, &["t"])], &[]);
+        assert!(out
+            .iter()
+            .any(|a| a.line == 2 && a.tests == vec!["t".to_string()]));
+    }
+
+    #[test]
+    fn correlate_pure_rename_uses_new_path() {
+        let diff = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n";
+        let h = parse_diff(diff);
+        let out = correlate(&h, &[cov("old.rs", 1, &["t"])], &[]);
+        assert!(out.iter().all(|a| a.file == "new.rs"));
+        assert!(out
+            .iter()
+            .any(|a| a.line == 1 && a.tests == vec!["t".to_string()]));
     }
 
     #[test]

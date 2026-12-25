@@ -2,24 +2,58 @@ use crate::DiffHunk;
 use regex::Regex;
 
 pub fn parse_diff(diff: &str) -> Vec<DiffHunk> {
-    let mut hunks = Vec::new();
-    let mut old_file: Option<String> = None;
-    let mut new_file: Option<String> = None;
-    let mut fallback_path = String::new();
-
-    let re_old_path = Regex::new(r"^--- (?:a/)?(.+)$").unwrap();
-    let re_new_path = Regex::new(r"^\+\+\+ (?:b/)?(.+)$").unwrap();
     let re_hunk = Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap();
 
+    let mut hunks: Vec<DiffHunk> = Vec::new();
     let mut lines = diff.lines().peekable();
+
+    let mut old_file: Option<String> = None;
+    let mut new_file: Option<String> = None;
+    let mut fallback: Option<(String, String)> = None;
+    let mut pending_rename: Option<(String, String)> = None;
+    let mut hunks_since_diff = 0usize;
 
     while let Some(line) = lines.next() {
         let line = line.trim_end_matches('\r');
 
         if line.starts_with("diff --git ") {
-            fallback_path = extract_diff_path(line);
-            old_file = Some(fallback_path.clone());
-            new_file = Some(fallback_path.clone());
+            let rest = line.strip_prefix("diff --git ").unwrap_or(line);
+            flush_pending_rename(&mut hunks, &mut pending_rename, hunks_since_diff);
+            hunks_since_diff = 0;
+            fallback = split_diff_git_paths(rest);
+            old_file = fallback.as_ref().map(|(old, _)| old.clone());
+            new_file = fallback.as_ref().map(|(_, new)| new.clone());
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("rename from ") {
+            let from = rest.trim_end_matches('\r').to_string();
+            pending_rename = Some((from, String::new()));
+            old_file = pending_rename.as_ref().map(|(from, _)| from.clone());
+            new_file = old_file.clone();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("rename to ") {
+            let to = rest.trim_end_matches('\r').to_string();
+            if let Some((_, new)) = pending_rename.as_mut() {
+                *new = to.clone();
+                new_file = Some(to);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("copy from ") {
+            let from = rest.trim_end_matches('\r').to_string();
+            pending_rename = Some((from, String::new()));
+            old_file = pending_rename.as_ref().map(|(from, _)| from.clone());
+            new_file = old_file.clone();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("copy to ") {
+            let to = rest.trim_end_matches('\r').to_string();
+            if let Some((_, new)) = pending_rename.as_mut() {
+                *new = to.clone();
+                new_file = Some(to);
+            }
             continue;
         }
 
@@ -32,101 +66,348 @@ pub fn parse_diff(diff: &str) -> Vec<DiffHunk> {
             continue;
         }
 
-        if let Some(c) = re_old_path.captures(line) {
-            old_file = Some(unquote_git_path(&c[1]));
+        if let Some(rest) = line.strip_prefix("--- ") {
+            old_file = parse_diff_path(rest, "a/");
             continue;
         }
-        if let Some(c) = re_new_path.captures(line) {
-            new_file = Some(unquote_git_path(&c[1]));
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            new_file = parse_diff_path(rest, "b/");
             continue;
         }
 
-        if let Some(c) = re_hunk.captures(line) {
-            let hunk_old_file = old_file.clone().unwrap_or_else(|| fallback_path.clone());
-            let hunk_new_file = new_file.clone().unwrap_or_else(|| fallback_path.clone());
+        let Some(c) = re_hunk.captures(line) else {
+            continue;
+        };
 
-            let old_start: usize = c.get(1).unwrap().as_str().parse().unwrap_or(1);
-            let old_count: usize = c
-                .get(2)
-                .map(|m| m.as_str().parse().unwrap_or(1))
-                .unwrap_or(1);
-            let new_start: usize = c.get(3).unwrap().as_str().parse().unwrap_or(1);
-            let new_count: usize = c
-                .get(4)
-                .map(|m| m.as_str().parse().unwrap_or(1))
-                .unwrap_or(1);
+        let old_start: usize = c.get(1).unwrap().as_str().parse().unwrap_or(1);
+        let old_count: usize = c
+            .get(2)
+            .map(|m| m.as_str().parse().unwrap_or(1))
+            .unwrap_or(1);
+        let new_start: usize = c.get(3).unwrap().as_str().parse().unwrap_or(1);
+        let new_count: usize = c
+            .get(4)
+            .map(|m| m.as_str().parse().unwrap_or(1))
+            .unwrap_or(1);
 
-            let old_to_new = parse_hunk_body(&mut lines, new_start, old_count, new_count);
+        let old_to_new = parse_hunk_body(&mut lines, old_count, new_count, new_start);
 
-            hunks.push(DiffHunk {
-                file: hunk_new_file.clone(),
-                old_file: hunk_old_file,
-                new_file: hunk_new_file,
-                old_start,
-                new_start,
-                old_count,
-                new_count,
-                old_to_new,
-            });
-        }
+        let hunk_old = old_file
+            .clone()
+            .or_else(|| fallback.as_ref().map(|(old, _)| old.clone()))
+            .unwrap_or_default();
+        let hunk_new = new_file
+            .clone()
+            .or_else(|| fallback.as_ref().map(|(_, new)| new.clone()))
+            .unwrap_or_default();
+
+        hunks.push(DiffHunk {
+            file: hunk_new.clone(),
+            old_file: hunk_old,
+            new_file: hunk_new,
+            old_start,
+            new_start,
+            old_count,
+            new_count,
+            old_to_new,
+        });
+        hunks_since_diff += 1;
     }
+
+    flush_pending_rename(&mut hunks, &mut pending_rename, hunks_since_diff);
 
     hunks
 }
 
+fn flush_pending_rename(
+    hunks: &mut Vec<DiffHunk>,
+    pending_rename: &mut Option<(String, String)>,
+    hunks_since_diff: usize,
+) {
+    let Some((from, to)) = pending_rename.take() else {
+        return;
+    };
+    if hunks_since_diff != 0 || from.is_empty() || to.is_empty() {
+        return;
+    }
+    hunks.push(DiffHunk {
+        file: to.clone(),
+        old_file: from.clone(),
+        new_file: to,
+        old_start: 1,
+        new_start: 1,
+        old_count: 0,
+        new_count: 0,
+        old_to_new: Vec::new(),
+    });
+}
+
+/// Parse `--- ` / `+++ ` path text, stripping the `a/`/`b/` prefix and
+/// decoding git C-style quoting. `/dev/null` becomes an empty path.
+fn parse_diff_path(rest: &str, prefix: &str) -> Option<String> {
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
+    if rest == "/dev/null" {
+        return Some(String::new());
+    }
+    let unquoted = if rest.starts_with('"') {
+        unquote_git_path(rest)
+    } else {
+        rest.to_string()
+    };
+    Some(
+        unquoted
+            .strip_prefix(prefix)
+            .unwrap_or(&unquoted)
+            .to_string(),
+    )
+}
+
+/// Parse the two paths from a `diff --git` line. Handles quoted paths with
+/// C-style escapes and unquoted paths; extra tokens (malformed input) are ignored.
+fn split_diff_git_paths(rest: &str) -> Option<(String, String)> {
+    let mut tokens: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut in_quotes = false;
+    let mut has = false;
+
+    for c in rest.chars() {
+        if in_quotes {
+            if c == '"' {
+                in_quotes = false;
+                current.push('"');
+            } else {
+                current.push(c);
+            }
+        } else if c.is_whitespace() {
+            if has {
+                tokens.push((std::mem::take(&mut current), quoted));
+                has = false;
+                quoted = false;
+            }
+        } else if c == '"' {
+            in_quotes = true;
+            quoted = true;
+            has = true;
+            current.push('"');
+        } else {
+            current.push(c);
+            has = true;
+        }
+    }
+    if has {
+        tokens.push((current, quoted));
+    }
+
+    let (old_raw, old_q) = tokens.first()?;
+    let (new_raw, new_q) = tokens.get(1)?;
+    let old = if *old_q {
+        unquote_git_path(old_raw)
+    } else {
+        old_raw.clone()
+    };
+    let new = if *new_q {
+        unquote_git_path(new_raw)
+    } else {
+        new_raw.clone()
+    };
+    Some((
+        old.strip_prefix("a/").unwrap_or(&old).to_string(),
+        new.strip_prefix("b/").unwrap_or(&new).to_string(),
+    ))
+}
+
+/// Decode a git C-style quoted path. Non-quoted input is returned as-is.
+/// Preserves leading/trailing spaces and handles octal, hex, and C escapes.
+fn unquote_git_path(s: &str) -> String {
+    if !(s.starts_with('"') && s.ends_with('"') && s.len() >= 2) {
+        return s.to_string();
+    }
+    let body = &s[1..s.len() - 1];
+
+    let bytes = body.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 1;
+                match bytes.get(i).copied() {
+                    Some(b'"') => {
+                        out.push(b'"');
+                        i += 1;
+                    }
+                    Some(b'\\') => {
+                        out.push(b'\\');
+                        i += 1;
+                    }
+                    Some(b'n') => {
+                        out.push(b'\n');
+                        i += 1;
+                    }
+                    Some(b't') => {
+                        out.push(b'\t');
+                        i += 1;
+                    }
+                    Some(b'r') => {
+                        out.push(b'\r');
+                        i += 1;
+                    }
+                    Some(b'b') => {
+                        out.push(0x08);
+                        i += 1;
+                    }
+                    Some(b'f') => {
+                        out.push(0x0c);
+                        i += 1;
+                    }
+                    Some(b'v') => {
+                        out.push(0x0b);
+                        i += 1;
+                    }
+                    Some(b'a') => {
+                        out.push(0x07);
+                        i += 1;
+                    }
+                    Some(c) if (b'0'..=b'7').contains(&c) => {
+                        let mut value = u32::from(c - b'0');
+                        i += 1;
+                        for _ in 0..2 {
+                            match bytes.get(i).copied() {
+                                Some(d) if (b'0'..=b'7').contains(&d) => {
+                                    value = value * 8 + u32::from(d - b'0');
+                                    i += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        out.push(value as u8);
+                    }
+                    Some(b'x') => {
+                        i += 1;
+                        let start = i;
+                        let mut value = 0u32;
+                        for _ in 0..2 {
+                            match bytes.get(i).copied() {
+                                Some(d) if d.is_ascii_hexdigit() => {
+                                    value = value * 16 + (d as char).to_digit(16).unwrap_or(0);
+                                    i += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        if i == start {
+                            out.push(b'x');
+                        } else {
+                            out.push(value as u8);
+                        }
+                    }
+                    Some(other) => {
+                        out.push(b'\\');
+                        out.push(other);
+                        i += 1;
+                    }
+                    None => out.push(b'\\'),
+                }
+            }
+            _ => {
+                let ch = body[i..].chars().next().unwrap_or('\0');
+                out.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes());
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Parse the body of a single hunk, producing an old→new line map.
 /// `old_to_new[i]` is the new line for old line `old_start + i`, or None if deleted.
-/// Adjacent `-`/`+` runs are paired as modifications (positional).
-#[allow(clippy::while_let_on_iterator)]
+///
+/// Replacements pair a deletion run with the following addition run positionally.
+/// An addition run immediately before a deletion run is an insertion, not part of
+/// the replacement, so it is flushed before the deletion run starts. Unpaired
+/// deletions remain `None`; extra additions are insertions with no old line.
 fn parse_hunk_body(
     lines: &mut std::iter::Peekable<std::str::Lines<'_>>,
-    new_start: usize,
     old_count: usize,
     new_count: usize,
+    new_start: usize,
 ) -> Vec<Option<usize>> {
     let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(old_count);
     let mut new_line = new_start;
     let mut remaining_old = old_count;
     let mut remaining_new = new_count;
 
-    let mut pending_removals: Vec<usize> = Vec::new(); // indices into old_to_new
-    let mut pending_adds: Vec<usize> = Vec::new(); // new line numbers
+    let mut pending_removals: Vec<usize> = Vec::new();
+    let mut pending_adds: Vec<usize> = Vec::new();
 
-    while let Some(content_line) = lines.next() {
-        let content_line = content_line.trim_end_matches('\r');
+    loop {
+        let kind = match lines
+            .peek()
+            .map(|line| line.trim_end_matches('\r').as_bytes().first().copied())
+        {
+            Some(Some(b' ')) => Run::Context,
+            Some(Some(b'-')) => Run::Removal,
+            Some(Some(b'+')) => Run::Addition,
+            Some(Some(b'\\')) => {
+                lines.next(); // "\ No newline at end of file"
+                continue;
+            }
+            Some(None) => {
+                lines.next();
+                continue;
+            }
+            Some(Some(_)) | None => break,
+        };
 
-        if content_line.is_empty() {
-            continue;
-        }
+        lines.next().unwrap();
 
-        let prefix = content_line.as_bytes().first().copied();
-
-        match prefix {
-            Some(b' ') => {
-                // flush pending modifications: pair removals with adds positionally
-                for (i, &pos) in pending_removals.iter().enumerate() {
-                    old_to_new[pos] = pending_adds.get(i).copied();
+        match kind {
+            Run::Context => {
+                let paired = pending_removals.len().min(pending_adds.len());
+                for (i, pos) in pending_removals.iter().take(paired).enumerate() {
+                    old_to_new[*pos] = Some(pending_adds[i]);
+                }
+                for pos in pending_removals.iter().skip(paired) {
+                    old_to_new[*pos] = None;
                 }
                 pending_removals.clear();
                 pending_adds.clear();
 
+                if remaining_old == 0 || remaining_new == 0 {
+                    break;
+                }
                 old_to_new.push(Some(new_line));
                 new_line += 1;
                 remaining_old -= 1;
                 remaining_new -= 1;
             }
-            Some(b'-') => {
+            Run::Removal => {
+                // Additions before this deletion are insertions, not a replacement.
+                pending_adds.clear();
+                if remaining_old == 0 {
+                    break;
+                }
                 pending_removals.push(old_to_new.len());
-                old_to_new.push(None); // placeholder; may be updated on flush
+                old_to_new.push(None);
                 remaining_old -= 1;
             }
-            Some(b'+') => {
-                pending_adds.push(new_line);
-                new_line += 1;
-                remaining_new -= 1;
+            Run::Addition => {
+                if remaining_new == 0 {
+                    break;
+                }
+                if let Some(pos) = pending_removals.first().copied() {
+                    old_to_new[pos] = Some(new_line);
+                    pending_removals.remove(0);
+                    new_line += 1;
+                    remaining_new -= 1;
+                } else {
+                    pending_adds.push(new_line);
+                    new_line += 1;
+                    remaining_new -= 1;
+                }
             }
-            Some(b'\\') => continue, // \ No newline at end of file
-            _ => break,
         }
 
         if remaining_old == 0 && remaining_new == 0 {
@@ -134,106 +415,20 @@ fn parse_hunk_body(
         }
     }
 
-    // any removals never paired with an addition are pure deletions
-    for &pos in &pending_removals {
-        old_to_new[pos] = None;
+    let paired = pending_removals.len().min(pending_adds.len());
+    for (i, pos) in pending_removals.iter().take(paired).enumerate() {
+        old_to_new[*pos] = Some(pending_adds[i]);
+    }
+    for pos in pending_removals.iter().skip(paired) {
+        old_to_new[*pos] = None;
     }
 
     old_to_new
 }
 
-fn extract_diff_path(header: &str) -> String {
-    let rest = &header["diff --git ".len()..];
-
-    // quoted path: diff --git "a/OLD" "b/NEW"
-    if let Some(inner) = rest.strip_prefix('"') {
-        if let Some(end) = inner.find('"') {
-            // quoted segment including both surrounding quotes, so unquote_git_path
-            // can strip them and decode C-style/octal escapes
-            let quoted = &rest[0..=1 + end];
-            let path = unquote_git_path(quoted);
-            return path.strip_prefix("a/").unwrap_or(&path).to_string();
-        }
-    }
-
-    // unquoted: diff --git a/OLD b/NEW
-    // shortcut: splits on first " b/"; paths containing " b/" are misparsed.
-    // upgrade to a proper diff parser (e.g. similar/imara-diff) if needed.
-    if let Some((a_part, _)) = rest.split_once(" b/") {
-        return a_part.strip_prefix("a/").unwrap_or(a_part).to_string();
-    }
-
-    String::new()
-}
-
-/// Unquote a git C-style quoted path. Non-quoted paths are returned as-is.
-fn unquote_git_path(s: &str) -> String {
-    let s = s.trim();
-    if !s.starts_with('"') || !s.ends_with('"') || s.len() < 2 {
-        return s.to_string();
-    }
-    let inner = &s[1..s.len() - 1];
-    let mut out: Vec<u8> = Vec::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(&next) = chars.peek() {
-                match next {
-                    'n' => {
-                        chars.next();
-                        out.push(b'\n');
-                    }
-                    't' => {
-                        chars.next();
-                        out.push(b'\t');
-                    }
-                    'r' => {
-                        chars.next();
-                        out.push(b'\r');
-                    }
-                    '"' => {
-                        chars.next();
-                        out.push(b'"');
-                    }
-                    '\\' => {
-                        chars.next();
-                        out.push(b'\\');
-                    }
-                    '0'..='7' => {
-                        let mut oct = String::new();
-                        oct.push(next);
-                        chars.next();
-                        for _ in 0..2 {
-                            if let Some(&d) = chars.peek() {
-                                if d.is_ascii_digit() && d <= '7' {
-                                    oct.push(d);
-                                    chars.next();
-                                } else {
-                                    break;
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        if let Ok(val) = u8::from_str_radix(&oct, 8) {
-                            out.push(val);
-                        }
-                    }
-                    _ => {
-                        chars.next();
-                        for b in next.encode_utf8(&mut [0; 4]).bytes() {
-                            out.push(b);
-                        }
-                    }
-                }
-            } else {
-                out.push(b'\\');
-            }
-        } else {
-            for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                out.push(b);
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned())
+#[derive(Clone, Copy)]
+enum Run {
+    Context,
+    Removal,
+    Addition,
 }
