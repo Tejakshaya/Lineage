@@ -20,24 +20,43 @@ use std::net::SocketAddr;
 struct Repository {
     full_name: String,
 }
+
 #[derive(Deserialize)]
-struct Base {
-    sha: String,
+struct PullRequestRef {
+    number: u64,
 }
+
+#[derive(Deserialize)]
+struct CheckSuite {
+    head_sha: String,
+    #[serde(default)]
+    pull_requests: Vec<PullRequestRef>,
+    #[serde(default)]
+    conclusion: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Head {
     sha: String,
 }
+
+#[derive(Deserialize)]
+struct Base {
+    sha: String,
+}
+
 #[derive(Deserialize)]
 struct PullRequest {
     number: u64,
     head: Option<Head>,
     base: Option<Base>,
 }
+
 #[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
     repository: Option<Repository>,
+    check_suite: Option<CheckSuite>,
     pull_request: Option<PullRequest>,
 }
 
@@ -62,10 +81,13 @@ async fn events(
     } else {
         vec![]
     };
-    let events: Vec<Result<Event, Infallible>> = rows.into_iter().map(|r| {
-        let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
-        Ok(Event::default().data(json.to_string()))
-    }).collect();
+    let events: Vec<Result<Event, Infallible>> = rows
+        .into_iter()
+        .map(|r| {
+            let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+            Ok(Event::default().data(json.to_string()))
+        })
+        .collect();
     Ok(Sse::new(futures::stream::iter(events)))
 }
 
@@ -98,123 +120,151 @@ async fn webhook(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let _ = parsed.action;
-    let sha = parsed
-        .pull_request
-        .as_ref()
-        .and_then(|p| p.head.as_ref())
-        .map(|h| h.sha.clone())
-        .unwrap_or_default();
-    let base_sha = parsed
-        .pull_request
-        .as_ref()
-        .and_then(|p| p.base.as_ref())
-        .map(|b| b.sha.clone())
-        .unwrap_or_default();
+    let event_type = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if event_type != "check_suite" {
+        return Ok(StatusCode::OK);
+    }
+    if parsed.action.as_deref() != Some("completed") {
+        return Ok(StatusCode::OK);
+    }
+    let check_suite = match parsed.check_suite {
+        Some(cs) => cs,
+        None => return Ok(StatusCode::OK),
+    };
+    if check_suite.conclusion.as_deref() != Some("success") {
+        return Ok(StatusCode::OK);
+    }
+    let sha = check_suite.head_sha.clone();
+    if sha.is_empty() {
+        return Ok(StatusCode::OK);
+    }
     let repo = parsed
         .repository
         .as_ref()
         .map(|r| r.full_name.clone())
         .unwrap_or_default();
-    let key = format!(
-        "{}/{}",
-        repo,
-        parsed.pull_request.as_ref().map(|p| p.number).unwrap_or(0)
-    );
+    let pr_numbers: Vec<u64> = check_suite.pull_requests.iter().map(|pr| pr.number).collect();
+    if pr_numbers.is_empty() {
+        return Ok(StatusCode::OK);
+    }
     let s0 = storage::Storage::new(&config.database_url)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !s0
-        .should_process(&key, &sha, &base_sha)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        return Ok(StatusCode::OK);
-    }
-    if config.has_github_credentials() {
-        if let Ok(jwt) = github::make_jwt(
-            config.app_id.as_deref().unwrap_or(""),
-            config.private_key.as_deref().unwrap_or(""),
-        ) {
-            let inst: u64 = config
-                .installation_id
-                .as_deref()
-                .unwrap_or_default()
-                .parse()
-                .unwrap_or(0);
-            let pr = parsed.pull_request.map(|p| p.number).unwrap_or(0);
-            tokio::spawn(async move {
-                if let Ok(tok) = github::installation_token(&jwt, inst).await {
-                    if let Ok(diff) = github::fetch_pr_diff(
-                        &tok,
-                        repo.split('/').next().unwrap_or(""),
-                        repo.split('/').nth(1).unwrap_or(""),
-                        pr,
-                    )
-                    .await
-                    {
-                        let hunks = correlator::parse_diff(&diff);
-                        let prod_hits = if config.has_prometheus() {
-                            provider::fetch_prometheus(
-                                config.prometheus_url.as_deref().unwrap_or(""),
-                                "up",
-                            )
-                            .await
-                        } else {
-                            vec![]
-                        };
-                        let cov = if config.has_codecov() {
-                            provider::fetch_codecov(config.codecov_url.as_deref().unwrap_or(""))
+    for pr_number in pr_numbers {
+        let key = format!("{}/{}", repo, pr_number);
+        if !s0
+            .should_process(&key, &sha, "")
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        {
+            continue;
+        }
+        if config.has_github_credentials() {
+            if let Ok(jwt) = github::make_jwt(
+                config.app_id.as_deref().unwrap_or(""),
+                config.private_key.as_deref().unwrap_or(""),
+            ) {
+                let inst: u64 = config
+                    .installation_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .parse()
+                    .unwrap_or(0);
+                let pr = pr_number;
+                let repo_clone = repo.clone();
+                let sha_clone = sha.clone();
+                let config = config.clone();
+                tokio::spawn(async move {
+                    if let Ok(tok) = github::installation_token(&jwt, inst).await {
+                        if let Ok(diff) = github::fetch_pr_diff(
+                            &tok,
+                            repo_clone.split('/').next().unwrap_or(""),
+                            repo_clone.split('/').nth(1).unwrap_or(""),
+                            pr,
+                        )
+                        .await
+                        {
+                            let hunks = correlator::parse_diff(&diff);
+                            let prod_hits = if config.has_prometheus() {
+                                provider::fetch_prometheus(
+                                    config.prometheus_url.as_deref().unwrap_or(""),
+                                    "up",
+                                )
                                 .await
-                        } else {
-                            vec![]
-                        };
-                        let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
-                        if let Ok(s) = storage::Storage::new(&config.database_url).await {
-                            for a in &annotated {
-                                let _ = s
-                                    .insert_line(
-                                        &sha,
-                                        &a.file,
-                                        a.line as i64,
-                                        &a.tests.join(","),
-                                        &a.endpoints.join(","),
-                                        a.req_per_min,
-                                        a.err_rate,
+                            } else {
+                                vec![]
+                            };
+                            let cov = if config.has_codecov() {
+                                provider::fetch_codecov(config.codecov_url.as_deref().unwrap_or(""))
+                                    .await
+                            } else {
+                                vec![]
+                            };
+                            let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
+                            if let Ok(s) = storage::Storage::new(&config.database_url).await {
+                                for a in &annotated {
+                                    let _ = s
+                                        .insert_line(
+                                            &sha_clone,
+                                            &a.file,
+                                            a.line as i64,
+                                            &a.tests.join(","),
+                                            &a.endpoints.join(","),
+                                            a.req_per_min,
+                                            a.err_rate,
+                                        )
+                                        .await;
+                                }
+                            }
+                            let owner = repo_clone.split('/').next().unwrap_or("");
+                            let repo_name = repo_clone.split('/').nth(1).unwrap_or("");
+                            let summary = format!("{} hunks annotated", hunks.len());
+                            let s = storage::Storage::new(&config.database_url).await.ok();
+                            let anns: Vec<(&str, i64, &str)> = annotated
+                                .iter()
+                                .take(50)
+                                .map(|a| (a.file.as_str(), a.line as i64, "Lineage"))
+                                .collect();
+                            if let Some(st) = s.as_ref() {
+                                if let Ok(Some(rid)) =
+                                    st.get_check_run_id("Lineage", &sha_clone).await
+                                {
+                                    let _ = github::update_check_run(
+                                        &tok, owner, repo_name, rid, &summary,
                                     )
                                     .await;
+                                } else if let Ok(Some(rid)) = github::create_check_run(
+                                    &tok,
+                                    owner,
+                                    repo_name,
+                                    &sha_clone,
+                                    "Lineage",
+                                    &summary,
+                                    &anns,
+                                )
+                                .await
+                                {
+                                    let _ = st.save_check_run_id("Lineage", &sha_clone, rid).await;
+                                }
+                            } else {
+                                let _ = github::create_check_run(
+                                    &tok,
+                                    owner,
+                                    repo_name,
+                                    &sha_clone,
+                                    "Lineage",
+                                    &summary,
+                                    &anns,
+                                )
+                                .await;
                             }
-                        }
-                        let owner = repo.split('/').next().unwrap_or("");
-                        let repo_name = repo.split('/').nth(1).unwrap_or("");
-                        let summary = format!("{} hunks annotated", hunks.len());
-                        let s = storage::Storage::new(&config.database_url).await.ok();
-                        let anns: Vec<(&str, i64, &str)> = annotated
-                            .iter()
-                            .take(50)
-                            .map(|a| (a.file.as_str(), a.line as i64, "Lineage"))
-                            .collect();
-                        if let Some(st) = s.as_ref() {
-                            if let Ok(Some(rid)) = st.get_check_run_id("Lineage", &sha).await {
-                                let _ =
-                                    github::update_check_run(&tok, owner, repo_name, rid, &summary)
-                                        .await;
-                            } else if let Ok(Some(rid)) = github::create_check_run(
-                                &tok, owner, repo_name, &sha, "Lineage", &summary, &anns,
-                            )
-                            .await
-                            {
-                                let _ = st.save_check_run_id("Lineage", &sha, rid).await;
-                            }
-                        } else {
-                            let _ = github::create_check_run(
-                                &tok, owner, repo_name, &sha, "Lineage", &summary, &anns,
-                            )
-                            .await;
                         }
                     }
-                }
-            });
+                });
+            }
         }
     }
     Ok(StatusCode::OK)

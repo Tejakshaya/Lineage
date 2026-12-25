@@ -202,17 +202,35 @@ pub fn correlate(
         }
     }
 
-    // collect all keys: coverage + prod + every changed new line from hunks
-    let mut keys: BTreeSet<(String, usize)> = BTreeSet::new();
-    for k in cov_map.keys() {
-        keys.insert(k.clone());
-    }
-    for k in prod_map.keys() {
-        keys.insert(k.clone());
-    }
+    // collect all keys: only lines within hunk new-line ranges
+    let mut hunk_lines: BTreeSet<(String, usize)> = BTreeSet::new();
     for h in hunks {
         for l in h.new_start..(h.new_start + h.new_count) {
-            keys.insert((h.new_file.clone(), l));
+            hunk_lines.insert((h.new_file.clone(), l));
+        }
+    }
+    let mut keys: BTreeSet<(String, usize)> = BTreeSet::new();
+    if hunk_lines.is_empty() {
+        // pure rename or no hunks: include all translated entries
+        for k in cov_map.keys() {
+            keys.insert(k.clone());
+        }
+        for k in prod_map.keys() {
+            keys.insert(k.clone());
+        }
+    } else {
+        for k in cov_map.keys() {
+            if hunk_lines.contains(k) {
+                keys.insert(k.clone());
+            }
+        }
+        for k in prod_map.keys() {
+            if hunk_lines.contains(k) {
+                keys.insert(k.clone());
+            }
+        }
+        for k in &hunk_lines {
+            keys.insert(k.clone());
         }
     }
 
