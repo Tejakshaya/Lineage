@@ -597,7 +597,170 @@ mod tests {
         assert!(h[0].old_to_new.is_empty());
     }
 
-    // ---- correlate end-to-end ----
+    // ---- differential / fuzz tests ----
+
+    /// Reference oracle: translate old line -> new line by walking hunk bodies.
+    /// Independent implementation used to cross-check translate_line.
+    fn oracle_translate(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option<usize> {
+        let mut offset: i64 = 0;
+        for h in hunks {
+            if h.old_file != file {
+                continue;
+            }
+            if h.old_count == 0 {
+                if old_line <= h.old_start {
+                    let new = old_line as i64 + offset;
+                    return if new < 0 { None } else { Some(new as usize) };
+                }
+                offset += h.new_count as i64;
+                continue;
+            }
+            if old_line < h.old_start {
+                let new = old_line as i64 + offset;
+                return if new < 0 { None } else { Some(new as usize) };
+            }
+            if old_line < h.old_start + h.old_count {
+                let idx = old_line - h.old_start;
+                return h.old_to_new.get(idx).copied().flatten();
+            }
+            offset += h.new_count as i64 - h.old_count as i64;
+        }
+        let new = old_line as i64 + offset;
+        if new < 0 {
+            None
+        } else {
+            Some(new as usize)
+        }
+    }
+
+    #[test]
+    fn differential_translate_matches_oracle() {
+        // many hand-crafted hunk configurations
+        let cases: Vec<(Vec<DiffHunk>, &str, usize)> = vec![
+            (vec![], "a.rs", 1),
+            (vec![], "a.rs", 100),
+            (
+                vec![hunk("a.rs", "a.rs", 1, 1, 1, 2, vec![Some(1)])],
+                "a.rs",
+                1,
+            ),
+            (
+                vec![hunk("a.rs", "a.rs", 1, 1, 1, 2, vec![Some(1)])],
+                "a.rs",
+                5,
+            ),
+            (
+                vec![hunk("a.rs", "a.rs", 5, 5, 3, 1, vec![Some(5), None, None])],
+                "a.rs",
+                5,
+            ),
+            (
+                vec![hunk("a.rs", "a.rs", 5, 5, 3, 1, vec![Some(5), None, None])],
+                "a.rs",
+                6,
+            ),
+            (
+                vec![hunk("a.rs", "a.rs", 5, 5, 3, 1, vec![Some(5), None, None])],
+                "a.rs",
+                8,
+            ),
+            (vec![hunk("a.rs", "a.rs", 6, 7, 0, 2, vec![])], "a.rs", 6),
+            (vec![hunk("a.rs", "a.rs", 6, 7, 0, 2, vec![])], "a.rs", 7),
+            (vec![hunk("a.rs", "a.rs", 6, 7, 0, 2, vec![])], "a.rs", 3),
+            (
+                vec![
+                    hunk("a.rs", "a.rs", 1, 1, 2, 3, vec![Some(1), Some(2)]),
+                    hunk("a.rs", "a.rs", 5, 7, 2, 2, vec![Some(7), Some(8)]),
+                ],
+                "a.rs",
+                3,
+            ),
+            (
+                vec![
+                    hunk("a.rs", "a.rs", 1, 1, 2, 3, vec![Some(1), Some(2)]),
+                    hunk("a.rs", "a.rs", 5, 7, 2, 2, vec![Some(7), Some(8)]),
+                ],
+                "a.rs",
+                9,
+            ),
+        ];
+        for (hunks, file, old_line) in cases {
+            let actual = translate_line(&hunks, file, old_line);
+            let expected = oracle_translate(&hunks, file, old_line);
+            assert_eq!(
+                actual, expected,
+                "mismatch for old_line={} file={}",
+                old_line, file
+            );
+        }
+    }
+
+    #[test]
+    fn fuzz_no_panic_on_malformed_input() {
+        // malformed / truncated / empty inputs must not panic
+        let inputs: Vec<&str> = vec![
+            "",
+            "not a diff",
+            "diff --git a/a.rs b/a.rs\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n-old\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n+new\n",
+            "diff --git a/a.rs b/a.rs\n@@ -0,0 +1,1 @@\n+new\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,0 +1,0 @@\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\noléline\n+newline\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,5 +1,5 @@\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n\\ No newline at end of file\n",
+            "diff --git \"a/path with spaces.rs\" \"b/path with spaces.rs\"\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+            "diff --git a/dir b/file2.rs b/dir b/file2.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+        ];
+        for input in inputs {
+            let h = parse_diff(input);
+            // translate_line on every old line 1..20 should not panic
+            for old_line in 1..=20 {
+                let _ = translate_line(&h, "a.rs", old_line);
+            }
+            let _ = correlate(&h, &[], &[]);
+        }
+    }
+
+    #[test]
+    fn fuzz_parse_diff_never_panics() {
+        // various malformed inputs
+        let inputs: Vec<&str> = vec![
+            "",
+            "\n",
+            "\n\n\n",
+            "diff --git",
+            "diff --git a/a.rs",
+            "@@ -1,1 +1,1 @@",
+            "@@ -1,1 +1,1 @@\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n",
+            "diff --git a/a.rs b/a.rs\n@@ -1,1 +1,1 @@\n@@ -2,2 +2,2 @@\n-old\n+new\n",
+            "diff --git a/a.rs b/a.rs\n@@ -abc,1 +1,1 @@\n-old\n+new\n",
+        ];
+        for input in inputs {
+            let _ = parse_diff(input);
+        }
+    }
+
+    #[test]
+    fn differential_real_git_diff() {
+        // a real unified diff produced by git
+        let diff = "diff --git a/src/main.rs b/src/main.rs\nindex abc..def 100644\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,4 +1,6 @@\n fn main() {\n-    println!(\"hello\");\n+    println!(\"hello world\");\n+    let x = 42;\n     println!(\"done\");\n }\n";
+        let h = parse_diff(diff);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].file, "src/main.rs");
+        assert_eq!(h[0].old_file, "src/main.rs");
+        assert_eq!(h[0].old_to_new.len(), h[0].old_count);
+        // old 1 (context) -> new 1
+        assert_eq!(translate_line(&h, "src/main.rs", 1), Some(1));
+        // old 2 (deleted, paired with + as modification) -> new 2
+        assert_eq!(translate_line(&h, "src/main.rs", 2), Some(2));
+        // old 3 (context "println!(\"done\")") -> new 4
+        assert_eq!(translate_line(&h, "src/main.rs", 3), Some(4));
+        // old 4 (context "}") -> new 5
+        assert_eq!(translate_line(&h, "src/main.rs", 4), Some(5));
+    }
 
     #[test]
     fn correlate_maps_old_hit_to_correct_new_line() {
