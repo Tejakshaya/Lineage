@@ -44,6 +44,34 @@ pub async fn installation_token(jwt: &str, installation_id: u64) -> Result<Strin
     Ok(resp.token)
 }
 
+pub async fn fetch_pr_base_sha(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    pr: u64,
+) -> Result<String, reqwest::Error> {
+    #[derive(serde::Deserialize)]
+    struct Base {
+        sha: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Pr {
+        base: Base,
+    }
+    let url = format!(
+        "https://api.github.com/repos/{}/{}/pulls/{}",
+        owner, repo, pr
+    );
+    let pr: Pr = reqwest::Client::new()
+        .get(&url)
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(pr.base.sha)
+}
 pub async fn fetch_pr_diff(
     token: &str,
     owner: &str,

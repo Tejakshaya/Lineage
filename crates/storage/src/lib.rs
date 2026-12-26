@@ -73,7 +73,10 @@ impl Storage {
                 .fetch_optional(&self.pool)
                 .await?;
         if let Some((prev_sha, prev_base)) = row {
-            if prev_sha == sha && prev_base == base_sha {
+            let base_matches = base_sha.is_empty()
+                || prev_base.is_empty()
+                || prev_base == base_sha;
+            if prev_sha == sha && base_matches {
                 return Ok(false);
             }
         }
