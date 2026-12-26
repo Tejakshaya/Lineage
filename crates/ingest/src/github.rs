@@ -39,6 +39,7 @@ pub async fn installation_token(jwt: &str, installation_id: u64) -> Result<Strin
         .header("Accept", "application/vnd.github+json")
         .send()
         .await?
+        .error_for_status()?
         .json()
         .await?;
     Ok(resp.token)
@@ -68,6 +69,7 @@ pub async fn fetch_pr_base_sha(
         .header("Accept", "application/vnd.github+json")
         .send()
         .await?
+        .error_for_status()?
         .json()
         .await?;
     Ok(pr.base.sha)
@@ -88,6 +90,7 @@ pub async fn fetch_pr_diff(
         .header("Accept", "application/vnd.github.v3.diff")
         .send()
         .await?
+        .error_for_status()?
         .text()
         .await?;
     Ok(text)
@@ -139,7 +142,7 @@ pub async fn create_check_run(
             tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
             continue;
         }
-        return Ok(None);
+        return Err(resp.error_for_status().unwrap_err());
     }
     Ok(None)
 }
@@ -162,6 +165,7 @@ pub async fn update_check_run(
         .header("Accept", "application/vnd.github+json")
         .json(&body)
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
     Ok(())
 }
