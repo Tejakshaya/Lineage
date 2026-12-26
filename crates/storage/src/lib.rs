@@ -57,7 +57,7 @@ impl Storage {
         sha: &str,
     ) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
         let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
-            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ?",
+            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ? ORDER BY file, line",
         )
         .bind(sha)
         .fetch_all(&self.pool)
@@ -195,6 +195,24 @@ mod tests {
         // latest values win
         assert!((rows[0].4 - 12.5).abs() < 1e-9, "expected updated req_per_min");
         assert!((rows[0].5 - 0.02).abs() < 1e-9, "expected updated err_rate");
+    }
+
+    #[tokio::test]
+    async fn get_lines_is_deterministically_ordered() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        // Insert deliberately out of order; get_lines must return sorted by (file, line).
+        s.insert_line("abc", "b.rs", 20, "t", "/p", 1.0, 0.0).await.unwrap();
+        s.insert_line("abc", "a.rs", 100, "t", "/p", 1.0, 0.0).await.unwrap();
+        s.insert_line("abc", "a.rs", 5, "t", "/p", 1.0, 0.0).await.unwrap();
+        let rows = s.get_lines("abc").await.unwrap();
+        let keys: Vec<(&str, i64)> = rows.iter().map(|r| (r.0.as_str(), r.1)).collect();
+        assert_eq!(
+            keys,
+            vec![("a.rs", 5), ("a.rs", 100), ("b.rs", 20)],
+            "get_lines must return deterministic order"
+        );
     }
 
     #[tokio::test]
