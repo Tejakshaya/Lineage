@@ -111,6 +111,31 @@ impl Storage {
             .bind(name).bind(sha).bind(run_id).execute(&self.pool).await?;
         Ok(())
     }
+    pub async fn enqueue_job(
+        &self,
+        pr_key: &str,
+        sha: &str,
+        repo: &str,
+        pr_number: i64,
+    ) -> Result<(), sqlx::Error> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO jobs (pr_key, sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
+        )
+        .bind(pr_key)
+        .bind(sha)
+        .bind(repo)
+        .bind(pr_number)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub fn cache_get(&self, key: &str) -> Option<String> {
         self.cache.get(key)
     }
