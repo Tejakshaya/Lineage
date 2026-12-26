@@ -71,7 +71,11 @@ pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
             line,
             endpoints,
             req_per_min: rate,
-            err_rate: 0.0,
+            err_rate: r
+                .metric
+                .get("err_rate")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0),
         });
     }
     out
@@ -156,7 +160,7 @@ pub fn parse_codecov(json: &str) -> Vec<CoverageEntry> {
                     out.push(CoverageEntry {
                         file: file.clone(),
                         line: idx + 1,
-                        tests: vec!["codecov".to_string()],
+                        tests: vec![],
                     });
                 }
             }
