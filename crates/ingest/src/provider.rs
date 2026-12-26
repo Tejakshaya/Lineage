@@ -81,19 +81,20 @@ pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
     out
 }
 
-pub async fn fetch_prometheus(base_url: &str, query: &str) -> Vec<ProdHit> {
+pub async fn fetch_prometheus(base_url: &str, query: &str) -> Result<Vec<ProdHit>, String> {
     let url = format!(
         "{}/api/v1/query?query={}",
         base_url.trim_end_matches('/'),
         urlencoding::encode(query)
     );
-    match reqwest::get(&url).await {
-        Ok(resp) => match resp.text().await {
-            Ok(text) => parse_prometheus(&text),
-            Err(_) => vec![],
-        },
-        Err(_) => vec![],
-    }
+    let resp = reqwest::get(&url)
+        .await
+        .map_err(|e| format!("fetch_prometheus: request failed: {e}"))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("fetch_prometheus: read body failed: {e}"))?;
+    Ok(parse_prometheus(&text))
 }
 
 // ---- Codecov ----
@@ -203,23 +204,26 @@ pub async fn fetch_codecov(
     repo: &str,
     sha: &str,
     token: Option<&str>,
-) -> Vec<CoverageEntry> {
+) -> Result<Vec<CoverageEntry>, String> {
     let url = build_codecov_url(base_url, owner, repo, sha);
     let client = reqwest::Client::new();
     let mut req = client.get(&url);
     if let Some(t) = token {
         req = req.header("Authorization", format!("Bearer {}", t));
     }
-    match req.send().await {
-        Ok(resp) => match resp.error_for_status() {
-            Ok(r) => match r.text().await {
-                Ok(text) => parse_codecov(&text),
-                Err(_) => vec![],
-            },
-            Err(_) => vec![],
-        },
-        Err(_) => vec![],
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("fetch_codecov: request failed: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("fetch_codecov: read body failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("fetch_codecov: HTTP {}: {}", status, text));
     }
+    Ok(parse_codecov(&text))
 }
 
 #[cfg(test)]

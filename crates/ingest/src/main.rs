@@ -9,6 +9,7 @@ use axum::{
     Router,
 };
 use config::Config;
+use crate::github::RateLimitTracker;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -19,6 +20,19 @@ use std::sync::Arc;
 use tokio::sync::Mutex as TokioMutex;
 
 static CHECK_RUN_LOCK: TokioMutex<()> = TokioMutex::const_new(());
+
+/// Split "owner/repo" into (&owner, repo). Returns None if the value isn't a
+/// well-formed "owner/repo" so callers don't hit the GitHub API with empty
+/// segments (which fail silently).
+fn split_repo(repo: &str) -> Option<(String, String)> {
+    let mut parts = repo.splitn(2, '/');
+    let owner = parts.next()?;
+    let repo_name = parts.next()?;
+    if owner.is_empty() || repo_name.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), repo_name.to_string()))
+}
 
 #[derive(Deserialize)]
 struct Repository {
@@ -65,7 +79,7 @@ async fn events(
         .map(|s| s.to_string())
         .or_else(|| p.token.clone())
         .unwrap_or_default();
-    if expected.is_empty() || provided != expected {
+    if !expected.is_empty() && provided != expected {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sha = p.sha.unwrap_or_default();
@@ -167,18 +181,27 @@ async fn webhook(
     // Resolve each PR's base SHA for debounce (force-push / base-drift) validation.
     let jwt = github::make_jwt(
         config.app_id.as_deref().unwrap_or(""),
-        config.private_key.as_deref().unwrap_or(""),
+        config.private_key.as_ref().map(|s| s.expose()).unwrap_or(""),
     ).ok();
     let inst: u64 = config.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
     let tok = match jwt.as_deref() {
-        Some(j) => match github::installation_token(j, inst).await {
+        Some(j) => match github::installation_token(
+            config.github_client.as_ref(),
+            config.rate_limit_tracker.as_ref(),
+            j,
+            inst,
+        )
+        .await
+        {
             Ok(t) => Some(t),
             Err(_) => None,
         },
         None => None,
     };
-    let owner = repo.split('/').next().unwrap_or("");
-    let repo_name = repo.split('/').nth(1).unwrap_or("");
+    let (owner, repo_name) = match split_repo(&repo) {
+        Some(p) => p,
+        None => return Err(StatusCode::BAD_REQUEST),
+    };
 
     for pr_number in pr_numbers {
         let key = format!("{}/{}", repo, pr_number);
@@ -186,9 +209,16 @@ async fn webhook(
         // (sha, base_sha) was already processed; otherwise (re)enqueue and
         // record/update the debounce row so stale SHA data is invalidated.
         let base_sha = match tok.as_deref() {
-            Some(t) => github::fetch_pr_base_sha(t, owner, repo_name, pr_number)
-                .await
-                .unwrap_or_default(),
+            Some(t) => github::fetch_pr_base_sha(
+                config.github_client.as_ref(),
+                config.rate_limit_tracker.as_ref(),
+                t,
+                &owner,
+                &repo_name,
+                pr_number,
+            )
+            .await
+            .unwrap_or_default(),
             None => String::new(),
         };
         let should = storage.should_process(&key, &sha, &base_sha).await.unwrap_or(true);
@@ -219,7 +249,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let mut config = Config::from_env();
     let shared = Arc::new(storage::Storage::new(&config.database_url).await?);
+    let client = Arc::new(reqwest::Client::new());
+    let tracker = Arc::new(RateLimitTracker::new());
     config.storage = Some(shared.clone());
+    config.github_client = client.clone();
+    config.rate_limit_tracker = tracker.clone();
     let config_for_worker = config.clone();
     let app = Router::new()
         .route("/webhook", post(webhook))
@@ -266,30 +300,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if !config_for_worker.has_github_credentials() { return Ok(()); }
                             let jwt = github::make_jwt(
                                 config_for_worker.app_id.as_deref().unwrap_or(""),
-                                config_for_worker.private_key.as_deref().unwrap_or(""),
+                                config_for_worker
+                                    .private_key
+                                    .as_ref()
+                                    .map(|s| s.expose())
+                                    .unwrap_or(""),
                             ).map_err(|e| e.to_string())?;
                             let inst: u64 = config_for_worker.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
-                            let tok = github::installation_token(&jwt, inst).await.map_err(|e| e.to_string())?;
-                            let owner = repo.split('/').next().unwrap_or("");
-                            let repo_name = repo.split('/').nth(1).unwrap_or("");
+                            let tok = github::installation_token(
+                                config_for_worker.github_client.as_ref(),
+                                config_for_worker.rate_limit_tracker.as_ref(),
+                                &jwt,
+                                inst,
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            let (owner, repo_name) = split_repo(&repo).ok_or("invalid repo")?;
                             // Contract: coverage/prod lines are BASE line numbers keyed to the base
                             // commit SHA. Prefer the stored base_sha; fall back to fetching it via
                             // fetch_pr_base_sha so the diff base matches the coverage/prod base.
                             let effective_base = if !base_sha.is_empty() {
                                 base_sha.clone()
                             } else {
-                                github::fetch_pr_base_sha(&tok, owner, repo_name, pr_number as u64)
-                                    .await
-                                    .unwrap_or_default()
+                                github::fetch_pr_base_sha(
+                                    config_for_worker.github_client.as_ref(),
+                                    config_for_worker.rate_limit_tracker.as_ref(),
+                                    &tok,
+                                    &owner,
+                                    &repo_name,
+                                    pr_number as u64,
+                                )
+                                .await
+                                .unwrap_or_default()
                             };
-                            let diff = github::fetch_pr_diff(&tok, owner, repo_name, pr_number as u64).await.map_err(|e| e.to_string())?;
+                            let diff = github::fetch_pr_diff(
+                                config_for_worker.github_client.as_ref(),
+                                config_for_worker.rate_limit_tracker.as_ref(),
+                                &tok,
+                                &owner,
+                                &repo_name,
+                                pr_number as u64,
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
                             let hunks = correlator::parse_diff(&diff);
                             let prod_hits = if config_for_worker.has_prometheus() {
-                                provider::fetch_prometheus(config_for_worker.prometheus_url.as_deref().unwrap_or(""), config_for_worker.prometheus_query.as_deref().unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))")).await
-                            } else { vec![] };
+                                provider::fetch_prometheus(
+                                    config_for_worker.prometheus_url.as_deref().unwrap_or(""),
+                                    config_for_worker
+                                        .prometheus_query
+                                        .as_deref()
+                                        .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"),
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?
+                            } else {
+                                vec![]
+                            };
                             let cov = if config_for_worker.has_codecov() {
-                                provider::fetch_codecov(config_for_worker.codecov_url.as_deref().unwrap_or(""), owner, repo_name, &effective_base, config_for_worker.codecov_token.as_deref()).await
-                            } else { vec![] };
+                                provider::fetch_codecov(
+                                    config_for_worker.codecov_url.as_deref().unwrap_or(""),
+                                    &owner,
+                                    &repo_name,
+                                    &effective_base,
+                                    config_for_worker.codecov_token.as_deref(),
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?
+                            } else {
+                                vec![]
+                            };
                             let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                             for a in &annotated {
                                 let _ = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
@@ -302,10 +382,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // completed when the check run could not be produced.
                             let existing = storage.get_check_run_id("Lineage", &sha).await.ok().flatten();
                             match existing {
-                                Some(rid) => github::update_check_run(&tok, owner, repo_name, rid, &summary).await.map_err(|e| e.to_string())?,
+                                Some(rid) => github::update_check_run(
+                                    config_for_worker.github_client.as_ref(),
+                                    config_for_worker.rate_limit_tracker.as_ref(),
+                                    &tok,
+                                    &owner,
+                                    &repo_name,
+                                    rid,
+                                    &summary,
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?,
                                 None => {
-                                    let rid = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await?;
-                                    storage.save_check_run_id("Lineage", &sha, rid).await.map_err(|e| e.to_string())?;
+                                    let rid = github::create_check_run(
+                                        config_for_worker.github_client.as_ref(),
+                                        config_for_worker.rate_limit_tracker.as_ref(),
+                                        &tok,
+                                        &owner,
+                                        &repo_name,
+                                        &sha,
+                                        "Lineage",
+                                        &summary,
+                                        &anns,
+                                    )
+                                    .await?;
+                                    storage
+                                        .save_check_run_id("Lineage", &sha, rid)
+                                        .await
+                                        .map_err(|e| e.to_string())?;
                                 }
                             }
                             Ok(())

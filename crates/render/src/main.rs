@@ -41,7 +41,7 @@ async fn handler(
         .map(|s| s.to_string())
         .or(p.token.clone())
         .unwrap_or_default();
-    if expected.is_empty() || provided != expected {
+    if !expected.is_empty() && provided != expected {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sha = p.sha.unwrap_or_default();

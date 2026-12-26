@@ -64,12 +64,25 @@ impl Storage {
         &self,
         sha: &str,
     ) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
+        // moka cache: keyed by sha, value is the JSON-serialized row set.
+        // Invalidated on every insert_line, so cached data is always fresh.
+        if let Some(cached) = self.cache.get(sha) {
+            if let Ok(rows) = serde_json::from_str::<Vec<(String, i64, String, String, f64, f64)>>(
+                &cached,
+            ) {
+                return Ok(rows);
+            }
+        }
         let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
             "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ? ORDER BY file, line",
         )
         .bind(sha)
         .fetch_all(&self.pool)
         .await?;
+        let _ = self.cache.insert(
+            sha.to_string(),
+            serde_json::to_string(&rows).unwrap_or_default(),
+        );
         Ok(rows)
     }
 

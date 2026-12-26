@@ -1,18 +1,47 @@
 use std::sync::Arc;
 use storage::Storage;
 
+use crate::github::RateLimitTracker;
+
+/// A sensitive string whose bytes are zeroed when dropped, to shrink the
+/// window in which a plaintext secret (e.g. a GitHub App RSA private key)
+/// lives in process memory. Intentionally not Debug-printable. Env vars are
+/// still visible in /proc/<pid>/environ at the OS level; this only hardens
+/// in-process memory.
+#[derive(Clone)]
+pub struct SecretString(Vec<u8>);
+
+impl SecretString {
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(s.into().into_bytes())
+    }
+    pub fn expose(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+}
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        for b in &mut self.0 {
+            *b = 0;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub sse_token: Option<String>,
     pub database_url: String,
     pub webhook_secret: Option<String>,
     pub app_id: Option<String>,
-    pub private_key: Option<String>,
+    pub private_key: Option<SecretString>,
     pub installation_id: Option<String>,
     pub prometheus_url: Option<String>,
     pub prometheus_query: Option<String>,
     pub codecov_url: Option<String>,
     pub codecov_token: Option<String>,
+    pub github_client: Arc<reqwest::Client>,
+    pub rate_limit_tracker: Arc<RateLimitTracker>,
     pub storage: Option<Arc<Storage>>,
 }
 
@@ -44,12 +73,14 @@ impl Config {
                 .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string()),
             webhook_secret: std::env::var("WEBHOOK_SECRET").ok(),
             app_id: std::env::var("APP_ID").ok(),
-            private_key: std::env::var("PRIVATE_KEY").ok(),
+            private_key: std::env::var("PRIVATE_KEY").ok().map(SecretString::new),
             installation_id: std::env::var("INSTALLATION_ID").ok(),
             prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
             prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
             codecov_token: std::env::var("CODECOV_TOKEN").ok(),
+            github_client: Arc::new(reqwest::Client::new()),
+            rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }
     }
@@ -61,12 +92,14 @@ impl Config {
             database_url: DEFAULT_DATABASE_URL.to_string(),
             webhook_secret: Some("test-webhook-secret".into()),
             app_id: Some("test-app-id".into()),
-            private_key: Some("test-private-key".into()),
+            private_key: Some(SecretString::new("test-private-key")),
             installation_id: Some("123".into()),
             prometheus_url: Some("http://test-prometheus".into()),
             prometheus_query: Some("rate(http_requests_total[5m])".into()),
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
+            github_client: Arc::new(reqwest::Client::new()),
+            rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }
     }
@@ -145,7 +178,7 @@ mod tests {
         assert_eq!(cfg.database_url, "sqlite://test.db");
         assert_eq!(cfg.webhook_secret, Some("sec".into()));
         assert_eq!(cfg.app_id, Some("aid".into()));
-        assert_eq!(cfg.private_key, Some("pk".into()));
+        assert_eq!(cfg.private_key.as_ref().map(|s| s.expose()), Some("pk"));
         assert_eq!(cfg.installation_id, Some("42".into()));
         assert_eq!(cfg.prometheus_url, Some("http://prom".into()));
         assert_eq!(cfg.codecov_url, Some("http://cov".into()));
