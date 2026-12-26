@@ -190,7 +190,7 @@ async fn webhook(
                 let repo_clone = repo.clone();
                 let sha_clone = sha.clone();
                 let config = config.clone();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     if let Ok(tok) = github::installation_token(&jwt, inst).await {
                         if let Ok(diff) = github::fetch_pr_diff(
                             &tok,
@@ -275,6 +275,7 @@ async fn webhook(
                         }
                     }
                 });
+                let _ = handle.await;
             }
         }
     }
