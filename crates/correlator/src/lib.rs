@@ -196,12 +196,16 @@ pub fn correlate(
                 req_per_min: 0.0,
                 err_rate: 0.0,
             });
+            let mut new_endpoint = false;
             for e in &p.endpoints {
                 if !entry.endpoints.contains(e) {
                     entry.endpoints.push(e.clone());
+                    new_endpoint = true;
                 }
             }
-            entry.req_per_min += p.req_per_min;
+            if new_endpoint || entry.endpoints.is_empty() {
+                entry.req_per_min += p.req_per_min;
+            }
             if p.err_rate > entry.err_rate {
                 entry.err_rate = p.err_rate;
             }
