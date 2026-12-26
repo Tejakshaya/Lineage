@@ -26,10 +26,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn handler(
+    headers: axum::http::HeaderMap,
     Query(p): Query<Params>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
     let expected = std::env::var("SSE_TOKEN").unwrap_or_default();
-    if expected.is_empty() || p.token.as_deref() != Some(&expected) {
+    let provided = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+        .or(p.token.clone())
+        .unwrap_or_default();
+    if expected.is_empty() || provided != expected {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sha = p.sha.unwrap_or_default();

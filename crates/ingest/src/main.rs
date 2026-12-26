@@ -50,10 +50,18 @@ struct Payload {
 
 async fn events(
     State(config): State<Config>,
+    headers: axum::http::HeaderMap,
     Query(p): Query<EventParams>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
     let expected = config.sse_token.as_deref().unwrap_or_default();
-    if expected.is_empty() || p.token.as_deref() != Some(expected) {
+    let provided = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+        .or_else(|| p.token.clone())
+        .unwrap_or_default();
+    if expected.is_empty() || provided != expected {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let db = config.database_url.clone();
