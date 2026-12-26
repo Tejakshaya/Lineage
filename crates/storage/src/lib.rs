@@ -10,6 +10,14 @@ impl Storage {
     #[tracing::instrument(skip(db_url))]
     pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
         let pool = SqlitePool::connect(db_url).await?;
+        // WAL allows concurrent readers + a writer without "database is locked";
+        // busy_timeout lets writers wait instead of failing immediately.
+        sqlx::query("PRAGMA journal_mode=WAL")
+            .execute(&pool)
+            .await?;
+        sqlx::query("PRAGMA busy_timeout=5000")
+            .execute(&pool)
+            .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self {
             pool,
