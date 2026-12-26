@@ -115,6 +115,7 @@ impl Storage {
         &self,
         pr_key: &str,
         sha: &str,
+        base_sha: &str,
         repo: &str,
         pr_number: i64,
     ) -> Result<(), sqlx::Error> {
@@ -123,10 +124,11 @@ impl Storage {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         sqlx::query(
-            "INSERT INTO jobs (pr_key, sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
+            "INSERT INTO jobs (pr_key, sha, base_sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
         )
         .bind(pr_key)
         .bind(sha)
+        .bind(base_sha)
         .bind(repo)
         .bind(pr_number)
         .bind(now)

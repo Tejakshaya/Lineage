@@ -191,7 +191,7 @@ async fn webhook(
         if !should {
             continue;
         }
-        let _ = storage.enqueue_job(&key, &sha, &repo, pr_number as i64).await;
+        let _ = storage.enqueue_job(&key, &sha, &base_sha, &repo, pr_number as i64).await;
     }
     Ok(StatusCode::OK)
 }
@@ -243,13 +243,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                 };
-                if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, i64)>(
-                    "SELECT id, pr_key, sha, repo, pr_number FROM jobs WHERE status='pending' AND next_run_at <= strftime('%s','now') ORDER BY id LIMIT 1",
+                if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
+                    "SELECT id, pr_key, sha, base_sha, repo, pr_number FROM jobs WHERE status='pending' AND next_run_at <= strftime('%s','now') ORDER BY id LIMIT 1",
                 )
                 .fetch_optional(&storage.pool)
                 .await
                 {
-                    if let Some((id, pr_key, sha, repo, pr_number)) = row {
+                    if let Some((id, pr_key, sha, base_sha, repo, pr_number)) = row {
                         // claim
                         let claimed = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
                             .bind(id).execute(&storage.pool).await.map(|r| r.rows_affected()).unwrap_or(0);
@@ -266,20 +266,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ).map_err(|e| e.to_string())?;
                             let inst: u64 = config_for_worker.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
                             let tok = github::installation_token(&jwt, inst).await.map_err(|e| e.to_string())?;
-                            let diff = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr_number as u64).await.map_err(|e| e.to_string())?;
+                            let owner = repo.split('/').next().unwrap_or("");
+                            let repo_name = repo.split('/').nth(1).unwrap_or("");
+                            // Contract: coverage/prod lines are BASE line numbers keyed to the base
+                            // commit SHA. Prefer the stored base_sha; fall back to fetching it via
+                            // fetch_pr_base_sha so the diff base matches the coverage/prod base.
+                            let effective_base = if !base_sha.is_empty() {
+                                base_sha.clone()
+                            } else {
+                                github::fetch_pr_base_sha(&tok, owner, repo_name, pr_number as u64)
+                                    .await
+                                    .unwrap_or_default()
+                            };
+                            let diff = github::fetch_pr_diff(&tok, owner, repo_name, pr_number as u64).await.map_err(|e| e.to_string())?;
                             let hunks = correlator::parse_diff(&diff);
                             let prod_hits = if config_for_worker.has_prometheus() {
                                 provider::fetch_prometheus(config_for_worker.prometheus_url.as_deref().unwrap_or(""), config_for_worker.prometheus_query.as_deref().unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))")).await
                             } else { vec![] };
                             let cov = if config_for_worker.has_codecov() {
-                                provider::fetch_codecov(config_for_worker.codecov_url.as_deref().unwrap_or(""), repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), &sha, config_for_worker.codecov_token.as_deref()).await
+                                provider::fetch_codecov(config_for_worker.codecov_url.as_deref().unwrap_or(""), owner, repo_name, &effective_base, config_for_worker.codecov_token.as_deref()).await
                             } else { vec![] };
                             let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                             for a in &annotated {
                                 let _ = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
                             }
-                            let owner = repo.split('/').next().unwrap_or("");
-                            let repo_name = repo.split('/').nth(1).unwrap_or("");
                             let summary = format!("{} hunks annotated", hunks.len());
                             let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();
                             let _guard = CHECK_RUN_LOCK.lock().await;
