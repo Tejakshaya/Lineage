@@ -171,6 +171,7 @@ async fn webhook(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     for pr_number in pr_numbers {
         let key = format!("{}/{}", repo, pr_number);
+        let _ = s0.enqueue_job(&key, &sha, &repo, pr_number as i64).await;
         if !s0
             .should_process(&key, &sha, "")
             .await
