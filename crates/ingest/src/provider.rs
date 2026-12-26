@@ -104,7 +104,7 @@ pub async fn fetch_prometheus(base_url: &str, query: &str) -> Vec<ProdHit> {
 #[derive(Deserialize)]
 struct CodecovFileCoverage {
     #[serde(default)]
-    coverage: Vec<Option<usize>>,
+    coverage: serde_json::Value,
     #[serde(default)]
     #[allow(dead_code)]
     misses: Vec<usize>,
@@ -151,18 +151,32 @@ pub fn parse_codecov(json: &str) -> Vec<CoverageEntry> {
         });
     }
 
-    // real Codecov v2 shape: files -> coverage lines
     if let Some(commit) = resp.commit {
         for (file, cov) in commit.files {
-            // coverage array: 1-based line index, value = hit count (Some) or None = not tracked
-            for (idx, hit) in cov.coverage.iter().enumerate() {
-                if hit.unwrap_or(0) > 0 {
-                    // line is covered; we don't know which tests, so use a placeholder
-                    out.push(CoverageEntry {
-                        file: file.clone(),
-                        line: idx + 1,
-                        tests: vec![],
-                    });
+            // coverage may be a list (1-based line index) or a sparse dict {line: count}
+            if let Some(arr) = cov.coverage.as_array() {
+                for (idx, hit) in arr.iter().enumerate() {
+                    let count = hit.as_u64().unwrap_or(0);
+                    if count > 0 {
+                        out.push(CoverageEntry {
+                            file: file.clone(),
+                            line: idx + 1,
+                            tests: vec![],
+                        });
+                    }
+                }
+            } else if let Some(obj) = cov.coverage.as_object() {
+                for (k, v) in obj {
+                    if let Ok(line) = k.parse::<usize>() {
+                        let count = v.as_u64().unwrap_or(0);
+                        if count > 0 {
+                            out.push(CoverageEntry {
+                                file: file.clone(),
+                                line,
+                                tests: vec![],
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -197,8 +211,11 @@ pub async fn fetch_codecov(
         req = req.header("Authorization", format!("Bearer {}", t));
     }
     match req.send().await {
-        Ok(resp) => match resp.text().await {
-            Ok(text) => parse_codecov(&text),
+        Ok(resp) => match resp.error_for_status() {
+            Ok(r) => match r.text().await {
+                Ok(text) => parse_codecov(&text),
+                Err(_) => vec![],
+            },
             Err(_) => vec![],
         },
         Err(_) => vec![],
