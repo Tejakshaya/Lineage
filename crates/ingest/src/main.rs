@@ -15,6 +15,9 @@ use sha2::Sha256;
 use sqlx::SqlitePool;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use tokio::sync::Mutex as TokioMutex;
+
+static CHECK_RUN_LOCK: TokioMutex<()> = TokioMutex::const_new(());
 
 #[derive(Deserialize)]
 struct Repository {
@@ -247,6 +250,7 @@ async fn webhook(
                                 .take(50)
                                 .map(|a| (a.file.as_str(), a.line as i64, "Lineage"))
                                 .collect();
+                            let _guard = CHECK_RUN_LOCK.lock().await;
                             if let Some(st) = s.as_ref() {
                                 if let Ok(Some(rid)) =
                                     st.get_check_run_id("Lineage", &sha_clone).await
