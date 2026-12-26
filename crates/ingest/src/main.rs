@@ -212,6 +212,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
                             .bind(id).execute(&st.pool).await;
                         // process
+                        let start = std::time::Instant::now();
                         let result: Result<(), String> = async {
                             if !config_for_worker.has_github_credentials() { return Ok(()); }
                             let jwt = github::make_jwt(
@@ -251,6 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        tracing::info!("job {} processed in {:?}", id, start.elapsed());
                     }
                 }
             }
