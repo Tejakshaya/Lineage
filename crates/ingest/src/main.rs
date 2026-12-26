@@ -15,6 +15,8 @@ use sha2::Sha256;
 use sqlx::SqlitePool;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::sync::Mutex as TokioMutex;
 
 static CHECK_RUN_LOCK: TokioMutex<()> = TokioMutex::const_new(());
@@ -186,8 +188,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/events", get(events))
         .route("/health", get(|| async { "ok" }))
         .with_state(config);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_worker = shutdown.clone();
     tokio::spawn(async move {
+        // recover stuck jobs on startup
+        if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
+            let _ = sqlx::query("UPDATE jobs SET status='pending' WHERE status='running'")
+                .execute(&st.pool).await;
+        }
         loop {
+            if shutdown_worker.load(Ordering::Relaxed) { break; }
             if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
                 if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, i64)>(
                     "SELECT id, pr_key, sha, repo, pr_number FROM jobs WHERE status='pending' AND next_run_at <= strftime('%s','now') ORDER BY id LIMIT 1",
@@ -248,7 +258,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    let server = axum::serve(listener, app);
+    tokio::select! {
+        _ = server => {}
+        _ = tokio::signal::ctrl_c() => {
+            shutdown.store(true, Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
     Ok(())
 }
 
