@@ -178,6 +178,20 @@ async fn webhook(
     Ok(StatusCode::OK)
 }
 
+async fn metrics(State(config): State<Config>) -> String {
+    let mut out = String::new();
+    if let Ok(st) = storage::Storage::new(&config.database_url).await {
+        for status in ["pending", "running", "completed", "dead_letter"] {
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status=?")
+                .bind(status)
+                .fetch_one(&st.pool)
+                .await
+                .unwrap_or(0);
+            out.push_str(&format!("lineage_jobs_{} {}\n", status, count));
+        }
+    }
+    out
+}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
@@ -187,6 +201,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/webhook", post(webhook))
         .route("/events", get(events))
         .route("/health", get(|| async { "ok" }))
+        .route("/metrics", get(metrics))
         .with_state(config);
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_worker = shutdown.clone();
