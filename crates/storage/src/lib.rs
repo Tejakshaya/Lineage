@@ -30,7 +30,12 @@ impl Storage {
         err_rate: f64,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(sha, file, line) DO UPDATE SET
+               tests = excluded.tests,
+               endpoints = excluded.endpoints,
+               req_per_min = excluded.req_per_min,
+               err_rate = excluded.err_rate",
         )
         .bind(sha)
         .bind(file)
@@ -165,6 +170,31 @@ mod tests {
         assert_eq!(rows[0].0, "a.rs");
         assert_eq!(rows[0].1, 5);
         assert!((rows[0].4 - 10.0).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn insert_line_dedupes_same_sha_file_line() {
+        // Reprocessing the same SHA (retry / re-delivery) must not create
+        // duplicate rows; get_lines must not return the same line twice.
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+            .await
+            .unwrap();
+        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+            .await
+            .unwrap();
+        s.insert_line("abc", "a.rs", 5, "t1", "/api", 12.5, 0.02)
+            .await
+            .unwrap();
+        let rows = s.get_lines("abc").await.unwrap();
+        assert_eq!(rows.len(), 1, "duplicate rows for same (sha,file,line)");
+        assert_eq!(rows[0].0, "a.rs");
+        assert_eq!(rows[0].1, 5);
+        // latest values win
+        assert!((rows[0].4 - 12.5).abs() < 1e-9, "expected updated req_per_min");
+        assert!((rows[0].5 - 0.02).abs() < 1e-9, "expected updated err_rate");
     }
 
     #[tokio::test]
