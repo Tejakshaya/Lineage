@@ -172,113 +172,6 @@ async fn webhook(
     for pr_number in pr_numbers {
         let key = format!("{}/{}", repo, pr_number);
         let _ = s0.enqueue_job(&key, &sha, &repo, pr_number as i64).await;
-        if !s0
-            .should_process(&key, &sha, "")
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        {
-            continue;
-        }
-        if config.has_github_credentials() {
-            if let Ok(jwt) = github::make_jwt(
-                config.app_id.as_deref().unwrap_or(""),
-                config.private_key.as_deref().unwrap_or(""),
-            ) {
-                let inst: u64 = payload_installation
-                    .or_else(|| config.installation_id.as_deref().and_then(|s| s.parse().ok()))
-                    .unwrap_or(0);
-                let pr = pr_number;
-                let repo_clone = repo.clone();
-                let sha_clone = sha.clone();
-                let config = config.clone();
-                let handle = tokio::spawn(async move {
-                    if let Ok(tok) = github::installation_token(&jwt, inst).await {
-                        if let Ok(diff) = github::fetch_pr_diff(
-                            &tok,
-                            repo_clone.split('/').next().unwrap_or(""),
-                            repo_clone.split('/').nth(1).unwrap_or(""),
-                            pr,
-                        )
-                        .await
-                        {
-                            let hunks = correlator::parse_diff(&diff);
-                            let prod_hits = if config.has_prometheus() {
-                                provider::fetch_prometheus(
-                                    config.prometheus_url.as_deref().unwrap_or(""),
-                                    config
-                                        .prometheus_query
-                                        .as_deref()
-                                        .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"),
-                                )
-                                .await
-                            } else {
-                                vec![]
-                            };
-                            let cov = if config.has_codecov() {
-                                provider::fetch_codecov(
-                                    config.codecov_url.as_deref().unwrap_or(""),
-                                    repo_clone.split('/').next().unwrap_or(""),
-                                    repo_clone.split('/').nth(1).unwrap_or(""),
-                                    &sha_clone,
-                                    config.codecov_token.as_deref(),
-                                )
-                                .await
-                            } else {
-                                vec![]
-                            };
-                            let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
-                            if let Ok(s) = storage::Storage::new(&config.database_url).await {
-                                for a in &annotated {
-                                    let _ = s
-                                        .insert_line(
-                                            &sha_clone,
-                                            &a.file,
-                                            a.line as i64,
-                                            &a.tests.join(","),
-                                            &a.endpoints.join(","),
-                                            a.req_per_min,
-                                            a.err_rate,
-                                        )
-                                        .await;
-                                }
-                            }
-                            let owner = repo_clone.split('/').next().unwrap_or("");
-                            let repo_name = repo_clone.split('/').nth(1).unwrap_or("");
-                            let summary = format!("{} hunks annotated", hunks.len());
-                            let s = storage::Storage::new(&config.database_url).await.ok();
-                            let anns: Vec<(&str, i64, &str)> = annotated
-                                .iter()
-                                .take(50)
-                                .map(|a| (a.file.as_str(), a.line as i64, "Lineage"))
-                                .collect();
-                            let _guard = CHECK_RUN_LOCK.lock().await;
-                            if let Some(st) = s.as_ref() {
-                                if let Ok(Some(rid)) =
-                                    st.get_check_run_id("Lineage", &sha_clone).await
-                                {
-                                    let _ = github::update_check_run(
-                                        &tok, owner, repo_name, rid, &summary,
-                                    )
-                                    .await;
-                                } else if let Ok(Some(rid)) = github::create_check_run(
-                                    &tok, owner, repo_name, &sha_clone, "Lineage", &summary, &anns,
-                                )
-                                .await
-                                {
-                                    let _ = st.save_check_run_id("Lineage", &sha_clone, rid).await;
-                                }
-                            } else {
-                                let _ = github::create_check_run(
-                                    &tok, owner, repo_name, &sha_clone, "Lineage", &summary, &anns,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                });
-                let _ = handle.await;
-            }
-        }
     }
     Ok(StatusCode::OK)
 }
@@ -302,11 +195,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .fetch_optional(&st.pool)
                 .await
                 {
-                    if let Some((id, _pr_key, _sha, _repo, _pr)) = row {
-                        let _ = sqlx::query("UPDATE jobs SET status='completed' WHERE id=?")
-                            .bind(id)
-                            .execute(&st.pool)
-                            .await;
+                    if let Some((id, pr_key, sha, repo, pr_number)) = row {
+                        // claim
+                        let _ = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
+                            .bind(id).execute(&st.pool).await;
+                        // process
+                        let result: Result<(), String> = async {
+                            if !config_for_worker.has_github_credentials() { return Ok(()); }
+                            let jwt = github::make_jwt(
+                                config_for_worker.app_id.as_deref().unwrap_or(""),
+                                config_for_worker.private_key.as_deref().unwrap_or(""),
+                            ).map_err(|e| e.to_string())?;
+                            let inst: u64 = config_for_worker.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+                            let tok = github::installation_token(&jwt, inst).await.map_err(|e| e.to_string())?;
+                            let diff = github::fetch_pr_diff(&tok, repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), pr_number as u64).await.map_err(|e| e.to_string())?;
+                            let hunks = correlator::parse_diff(&diff);
+                            let prod_hits = if config_for_worker.has_prometheus() {
+                                provider::fetch_prometheus(config_for_worker.prometheus_url.as_deref().unwrap_or(""), config_for_worker.prometheus_query.as_deref().unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))")).await
+                            } else { vec![] };
+                            let cov = if config_for_worker.has_codecov() {
+                                provider::fetch_codecov(config_for_worker.codecov_url.as_deref().unwrap_or(""), repo.split('/').next().unwrap_or(""), repo.split('/').nth(1).unwrap_or(""), &sha, config_for_worker.codecov_token.as_deref()).await
+                            } else { vec![] };
+                            let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
+                            if let Ok(s) = storage::Storage::new(&config_for_worker.database_url).await {
+                                for a in &annotated {
+                                    let _ = s.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
+                                }
+                            }
+                            Ok(())
+                        }.await;
+                        match result {
+                            Ok(_) => {
+                                let _ = sqlx::query("UPDATE jobs SET status='completed', error=NULL WHERE id=?").bind(id).execute(&st.pool).await;
+                            }
+                            Err(e) => {
+                                let attempts: i64 = sqlx::query_scalar("SELECT attempts FROM jobs WHERE id=?").bind(id).fetch_one(&st.pool).await.unwrap_or(0);
+                                if attempts >= 5 {
+                                    let _ = sqlx::query("UPDATE jobs SET status='dead_letter', error=? WHERE id=?").bind(&e).bind(id).execute(&st.pool).await;
+                                } else {
+                                    let backoff = 2i64.pow(attempts as u32) * 10;
+                                    let next = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + backoff;
+                                    let _ = sqlx::query("UPDATE jobs SET status='pending', next_run_at=?, error=? WHERE id=?").bind(next).bind(&e).bind(id).execute(&st.pool).await;
+                                }
+                            }
+                        }
                     }
                 }
             }
