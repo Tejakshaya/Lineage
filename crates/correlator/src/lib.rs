@@ -157,6 +157,9 @@ pub fn correlate(
     coverage: &[CoverageEntry],
     prod: &[ProdHit],
 ) -> Vec<AnnotatedLine> {
+    if hunks.is_empty() {
+        return vec![];
+    }
     // Map base paths to head paths so coverage/prod keys match output lines.
     let mut old_to_new: HashMap<&str, &str> = HashMap::new();
     for h in hunks {
