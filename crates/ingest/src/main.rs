@@ -249,7 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .fetch_optional(&storage.pool)
                 .await
                 {
-                    if let Some((id, pr_key, sha, base_sha, repo, pr_number)) = row {
+                    if let Some((id, _pr_key, sha, base_sha, repo, pr_number)) = row {
                         // claim
                         let claimed = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
                             .bind(id).execute(&storage.pool).await.map(|r| r.rows_affected()).unwrap_or(0);
@@ -293,12 +293,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let summary = format!("{} hunks annotated", hunks.len());
                             let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();
                             let _guard = CHECK_RUN_LOCK.lock().await;
-                            if let Ok(Some(rid)) = storage.get_check_run_id("Lineage", &sha).await {
-                                let _ = github::update_check_run(&tok, owner, repo_name, rid, &summary).await;
-                            } else if let Ok(Some(rid)) = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await {
-                                let _ = storage.save_check_run_id("Lineage", &sha, rid).await;
-                            } else {
-                                let _ = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await;
+                            // Ensure a check run exists for this SHA, creating it if needed.
+                            // Create/update failures propagate so the job is NOT marked
+                            // completed when the check run could not be produced.
+                            let existing = storage.get_check_run_id("Lineage", &sha).await.ok().flatten();
+                            match existing {
+                                Some(rid) => github::update_check_run(&tok, owner, repo_name, rid, &summary).await.map_err(|e| e.to_string())?,
+                                None => {
+                                    let rid = github::create_check_run(&tok, owner, repo_name, &sha, "Lineage", &summary, &anns).await?;
+                                    storage.save_check_run_id("Lineage", &sha, rid).await.map_err(|e| e.to_string())?;
+                                }
                             }
                             Ok(())
                         }.await;
