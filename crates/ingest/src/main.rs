@@ -159,8 +159,38 @@ async fn webhook(
         return Ok(StatusCode::OK);
     }
     let storage = config.storage.as_ref().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Resolve each PR's base SHA for debounce (force-push / base-drift) validation.
+    let jwt = github::make_jwt(
+        config.app_id.as_deref().unwrap_or(""),
+        config.private_key.as_deref().unwrap_or(""),
+    ).ok();
+    let inst: u64 = config.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let tok = match jwt.as_deref() {
+        Some(j) => match github::installation_token(j, inst).await {
+            Ok(t) => Some(t),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let owner = repo.split('/').next().unwrap_or("");
+    let repo_name = repo.split('/').nth(1).unwrap_or("");
+
     for pr_number in pr_numbers {
         let key = format!("{}/{}", repo, pr_number);
+        // Debounce force-pushes and base-SHA drift: skip only when this exact
+        // (sha, base_sha) was already processed; otherwise (re)enqueue and
+        // record/update the debounce row so stale SHA data is invalidated.
+        let base_sha = match tok.as_deref() {
+            Some(t) => github::fetch_pr_base_sha(t, owner, repo_name, pr_number)
+                .await
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let should = storage.should_process(&key, &sha, &base_sha).await.unwrap_or(true);
+        if !should {
+            continue;
+        }
         let _ = storage.enqueue_job(&key, &sha, &repo, pr_number as i64).await;
     }
     Ok(StatusCode::OK)
