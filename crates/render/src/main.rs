@@ -1,5 +1,5 @@
 use axum::{
-    extract::Query,
+    extract::{Query, State},
     http::StatusCode,
     response::sse::{Event, Sse},
     routing::get,
@@ -8,6 +8,7 @@ use axum::{
 use serde::Deserialize;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use storage::Storage;
 
 #[derive(Deserialize)]
@@ -18,7 +19,9 @@ struct Params {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new().route("/events", get(handler));
+    let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
+    let shared = Arc::new(Storage::new(&db).await?);
+    let app = Router::new().route("/events", get(handler)).with_state(shared.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], 3001));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -26,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn handler(
+    State(storage): State<Arc<Storage>>,
     headers: axum::http::HeaderMap,
     Query(p): Query<Params>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
@@ -41,25 +45,19 @@ async fn handler(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sha = p.sha.unwrap_or_default();
-    let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
 
     let stream = async_stream::stream! {
-        let storage = Storage::new(&db).await.ok();
         let mut last_count: usize = 0;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
             interval.tick().await;
-            if let Some(storage) = &storage {
-                let rows = storage.get_lines(&sha).await.unwrap_or_default();
-                if rows.len() != last_count {
-                    for r in &rows {
-                        let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
-                        yield Ok(Event::default().data(json.to_string()));
-                    }
-                    last_count = rows.len();
-                } else {
-                    yield Ok(Event::default().comment("keep-alive"));
+            let rows = storage.get_lines(&sha).await.unwrap_or_default();
+            if rows.len() != last_count {
+                for r in &rows {
+                    let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+                    yield Ok(Event::default().data(json.to_string()));
                 }
+                last_count = rows.len();
             } else {
                 yield Ok(Event::default().comment("keep-alive"));
             }

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use storage::Storage;
+
 #[derive(Clone)]
 pub struct Config {
     pub sse_token: Option<String>,
@@ -10,6 +13,7 @@ pub struct Config {
     pub prometheus_query: Option<String>,
     pub codecov_url: Option<String>,
     pub codecov_token: Option<String>,
+    pub storage: Option<Arc<Storage>>,
 }
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:///tmp/lineage.db?mode=rwc";
@@ -27,6 +31,7 @@ impl std::fmt::Debug for Config {
             .field("prometheus_query", &self.prometheus_query)
             .field("codecov_url", &self.codecov_url)
             .field("codecov_token", &"[redacted]")
+            .field("storage", &"[redacted]")
             .finish()
     }
 }
@@ -45,6 +50,7 @@ impl Config {
             prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
             codecov_token: std::env::var("CODECOV_TOKEN").ok(),
+            storage: None,
         }
     }
 
@@ -61,6 +67,7 @@ impl Config {
             prometheus_query: Some("rate(http_requests_total[5m])".into()),
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
+            storage: None,
         }
     }
 
