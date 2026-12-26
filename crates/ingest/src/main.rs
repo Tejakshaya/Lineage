@@ -190,13 +190,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(config);
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_worker = shutdown.clone();
-    tokio::spawn(async move {
-        // recover stuck jobs on startup
-        if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
-            let _ = sqlx::query("UPDATE jobs SET status='pending' WHERE status='running'")
-                .execute(&st.pool).await;
-        }
-        loop {
+    for _ in 0..4 {
+        let shutdown_worker = shutdown.clone();
+        let config_for_worker = config_for_worker.clone();
+        tokio::spawn(async move {
+            if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
+                let _ = sqlx::query("UPDATE jobs SET status='pending' WHERE status='running'")
+                    .execute(&st.pool).await;
+            }
+            loop {
             if shutdown_worker.load(Ordering::Relaxed) { break; }
             if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
                 if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, i64)>(
@@ -255,6 +257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
+}
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;
