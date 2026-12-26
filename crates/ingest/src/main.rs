@@ -109,7 +109,11 @@ async fn webhook(
 ) -> Result<StatusCode, StatusCode> {
     let secret = config.webhook_secret.as_deref().unwrap_or_default();
     if secret.is_empty() {
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        // Treat an unconfigured secret as an authentication failure (not a 500)
+        // so unconfigured instances are indistinguishable from configured ones
+        // with a wrong signature — avoids leaking configuration state and a DoS
+        // vector that lets attackers probe for misconfigured instances.
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let sig = headers
         .get("x-hub-signature-256")
@@ -356,14 +360,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn webhook_missing_secret_returns_500() {
+    async fn webhook_missing_secret_returns_401() {
         let config = Config {
             webhook_secret: None,
             ..Config::for_test()
         };
         let headers = HeaderMap::new();
         let result = webhook(State(config), headers, "{}".to_string()).await;
-        assert_eq!(result, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
     }
 
     #[tokio::test]
