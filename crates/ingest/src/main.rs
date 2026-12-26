@@ -224,8 +224,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     if let Some((id, pr_key, sha, repo, pr_number)) = row {
                         // claim
-                        let _ = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
-                            .bind(id).execute(&st.pool).await;
+                        let claimed = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
+                            .bind(id).execute(&st.pool).await.map(|r| r.rows_affected()).unwrap_or(0);
+                        if claimed == 0 {
+                            continue;
+                        }
                         // process
                         let start = std::time::Instant::now();
                         let result: Result<(), String> = async {
