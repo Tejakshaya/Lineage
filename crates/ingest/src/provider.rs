@@ -70,7 +70,7 @@ pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
             file,
             line,
             endpoints,
-            req_per_min: rate,
+            req_per_min: rate * 60.0,
             err_rate: r
                 .metric
                 .get("err_rate")
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file, "a.rs");
         assert_eq!(hits[0].line, 5);
-        assert!((hits[0].req_per_min - 10.5).abs() < 1e-9);
+        assert!((hits[0].req_per_min - 630.0).abs() < 1e-9);
         assert_eq!(hits[0].endpoints, vec!["/api"]);
     }
 
