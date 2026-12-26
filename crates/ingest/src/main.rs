@@ -287,11 +287,33 @@ async fn webhook(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let config = Config::from_env();
+    let config_for_worker = config.clone();
     let app = Router::new()
         .route("/webhook", post(webhook))
         .route("/events", get(events))
         .route("/health", get(|| async { "ok" }))
         .with_state(config);
+    tokio::spawn(async move {
+        loop {
+            if let Ok(st) = storage::Storage::new(&config_for_worker.database_url).await {
+                if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, i64)>(
+                    "SELECT id, pr_key, sha, repo, pr_number FROM jobs WHERE status='pending' AND next_run_at <= strftime('%s','now') ORDER BY id LIMIT 1",
+                )
+                .fetch_optional(&st.pool)
+                .await
+                {
+                    if let Some((id, _pr_key, _sha, _repo, _pr)) = row {
+                        let _ = sqlx::query("UPDATE jobs SET status='completed' WHERE id=?")
+                            .bind(id)
+                            .execute(&st.pool)
+                            .await;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
