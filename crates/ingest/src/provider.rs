@@ -129,6 +129,7 @@ struct CodecovResponse {
 struct CEntry {
     file: String,
     line: usize,
+    #[serde(default)]
     tests: Vec<String>,
 }
 
@@ -193,7 +194,7 @@ pub async fn fetch_codecov(
     let client = reqwest::Client::new();
     let mut req = client.get(&url);
     if let Some(t) = token {
-        req = req.header("Authorization", format!("token {}", t));
+        req = req.header("Authorization", format!("Bearer {}", t));
     }
     match req.send().await {
         Ok(resp) => match resp.text().await {
