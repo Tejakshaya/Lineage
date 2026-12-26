@@ -1,6 +1,81 @@
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use reqwest::header;
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const RATE_LIMIT_SAFETY_REMAINING: usize = 10;
+
+/// Tracks GitHub API rate-limit state so callers respect per-installation
+/// budgeting (5000/hr) and back off before hitting 429/secondary limits.
+pub struct RateLimitTracker {
+    remaining: AtomicUsize,
+    reset_epoch: AtomicU64,
+}
+
+impl Default for RateLimitTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RateLimitTracker {
+    pub fn new() -> Self {
+        Self {
+            remaining: AtomicUsize::new(usize::MAX),
+            reset_epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Observe limits from a response and return seconds to sleep before the
+    /// next call (0 if not rate-limited).
+    pub fn observe(&self, remaining: Option<u64>, reset: Option<u64>) -> u64 {
+        if let Some(r) = remaining {
+            self.remaining.store(r as usize, Ordering::Relaxed);
+        }
+        if let Some(reset) = reset {
+            self.reset_epoch.store(reset, Ordering::Relaxed);
+        }
+        self.seconds_until_reset()
+    }
+
+    /// Seconds to wait before the next call, or 0 if we're not rate limited.
+    pub fn seconds_until_reset(&self) -> u64 {
+        let reset = self.reset_epoch.load(Ordering::Relaxed);
+        if reset == 0 {
+            return 0;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        reset.saturating_sub(now)
+    }
+
+    /// Sleep if we're at/below the safety threshold or within the reset window.
+    pub fn throttle_if_needed(&self) {
+        let wait = self.seconds_until_reset();
+        if self.remaining.load(Ordering::Relaxed) <= RATE_LIMIT_SAFETY_REMAINING || wait > 0 {
+            let secs = wait.max(1);
+            std::thread::sleep(Duration::from_secs(secs));
+        }
+    }
+}
+
+/// Extract rate-limit headers from a response and (optionally) record them.
+fn rate_limit_headers(resp: &reqwest::Response) -> (Option<u64>, Option<u64>) {
+    let remaining = resp
+        .headers()
+        .get(header::HeaderName::from_static("x-ratelimit-remaining"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    let reset = resp
+        .headers()
+        .get(header::HeaderName::from_static("x-ratelimit-reset"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    (remaining, reset)
+}
 
 #[derive(Serialize)]
 struct Claims {
@@ -28,29 +103,38 @@ pub struct TokenResp {
     pub token: String,
 }
 
-pub async fn installation_token(jwt: &str, installation_id: u64) -> Result<String, reqwest::Error> {
+pub async fn installation_token(
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
+    jwt: &str,
+    installation_id: u64,
+) -> Result<String, reqwest::Error> {
+    tracker.throttle_if_needed();
     let url = format!(
         "https://api.github.com/app/installations/{}/access_tokens",
         installation_id
     );
-    let resp: TokenResp = reqwest::Client::new()
+    let resp = client
         .post(&url)
         .bearer_auth(jwt)
         .header("Accept", "application/vnd.github+json")
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    let (remaining, reset) = rate_limit_headers(&resp);
+    tracker.observe(remaining, reset);
+    let resp: TokenResp = resp.error_for_status()?.json().await?;
     Ok(resp.token)
 }
 
 pub async fn fetch_pr_base_sha(
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
     token: &str,
     owner: &str,
     repo: &str,
     pr: u64,
 ) -> Result<String, reqwest::Error> {
+    tracker.throttle_if_needed();
     #[derive(serde::Deserialize)]
     struct Base {
         sha: String,
@@ -63,40 +147,45 @@ pub async fn fetch_pr_base_sha(
         "https://api.github.com/repos/{}/{}/pulls/{}",
         owner, repo, pr
     );
-    let pr: Pr = reqwest::Client::new()
+    let resp = client
         .get(&url)
         .bearer_auth(token)
         .header("Accept", "application/vnd.github+json")
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    let (remaining, reset) = rate_limit_headers(&resp);
+    tracker.observe(remaining, reset);
+    let pr: Pr = resp.error_for_status()?.json().await?;
     Ok(pr.base.sha)
 }
 pub async fn fetch_pr_diff(
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
     token: &str,
     owner: &str,
     repo: &str,
     pr: u64,
 ) -> Result<String, reqwest::Error> {
+    tracker.throttle_if_needed();
     let url = format!(
         "https://api.github.com/repos/{}/{}/pulls/{}",
         owner, repo, pr
     );
-    let text = reqwest::Client::new()
+    let resp = client
         .get(&url)
         .bearer_auth(token)
         .header("Accept", "application/vnd.github.v3.diff")
         .send()
-        .await?
-        .error_for_status()?
-        .text()
         .await?;
+    let (remaining, reset) = rate_limit_headers(&resp);
+    tracker.observe(remaining, reset);
+    let text = resp.error_for_status()?.text().await?;
     Ok(text)
 }
 
 pub async fn create_check_run(
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
     token: &str,
     owner: &str,
     repo: &str,
@@ -105,7 +194,19 @@ pub async fn create_check_run(
     summary: &str,
     annotations: &[(&str, i64, &str)],
 ) -> Result<i64, String> {
-    create_check_run_at("https://api.github.com", token, owner, repo, sha, title, summary, annotations).await
+    create_check_run_at(
+        "https://api.github.com",
+        client,
+        tracker,
+        token,
+        owner,
+        repo,
+        sha,
+        title,
+        summary,
+        annotations,
+    )
+    .await
 }
 
 /// Create a check run, retrying on 429/403 with backoff. Returns `Err` if the
@@ -113,6 +214,8 @@ pub async fn create_check_run(
 /// as success (previously returned `Ok(None)` and silently marked the job done).
 pub async fn create_check_run_at(
     api_base: &str,
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
     token: &str,
     owner: &str,
     repo: &str,
@@ -134,7 +237,8 @@ pub async fn create_check_run_at(
     let url = format!("{api_base}/repos/{}/{}/check-runs", owner, repo);
     let mut last_err = String::from("create_check_run failed after 4 attempts");
     for attempt in 0..4u32 {
-        let resp = reqwest::Client::new()
+        tracker.throttle_if_needed();
+        let resp = client
             .post(&url)
             .bearer_auth(token)
             .header("Accept", "application/vnd.github+json")
@@ -142,6 +246,8 @@ pub async fn create_check_run_at(
             .send()
             .await
             .map_err(|e| format!("create_check_run: request failed: {e}"))?;
+        let (remaining, reset) = rate_limit_headers(&resp);
+        tracker.observe(remaining, reset);
         if resp.status().is_success() {
             let v: serde_json::Value = resp.json().await.unwrap_or_default();
             if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
@@ -162,25 +268,30 @@ pub async fn create_check_run_at(
 }
 
 pub async fn update_check_run(
+    client: &reqwest::Client,
+    tracker: &RateLimitTracker,
     token: &str,
     owner: &str,
     repo: &str,
     run_id: i64,
     summary: &str,
 ) -> Result<(), reqwest::Error> {
+    tracker.throttle_if_needed();
     let url = format!(
         "https://api.github.com/repos/{}/{}/check-runs/{}",
         owner, repo, run_id
     );
     let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary } });
-    reqwest::Client::new()
+    let resp = client
         .patch(&url)
         .bearer_auth(token)
         .header("Accept", "application/vnd.github+json")
         .json(&body)
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+    let (remaining, reset) = rate_limit_headers(&resp);
+    tracker.observe(remaining, reset);
+    resp.error_for_status()?;
     Ok(())
 }
 
@@ -242,8 +353,18 @@ mod tests {
     async fn create_check_run_2xx_without_id_is_error() {
         // Regression: previously a 2xx without an id returned Ok(None) silently.
         let api = MockApi::start(vec![(200, "{}".to_string())]);
+        let client = reqwest::Client::new();
+        let tracker = RateLimitTracker::new();
         let res = create_check_run_at(
-            &api.base, "tok", "owner", "repo", "sha1", "Lineage", "sum",
+            &api.base,
+            &client,
+            &tracker,
+            "tok",
+            "owner",
+            "repo",
+            "sha1",
+            "Lineage",
+            "sum",
             &[("a.rs", 1, "m")],
         )
         .await;
@@ -256,8 +377,19 @@ mod tests {
             (429, "{}".to_string()),
             (200, r#"{"id": 42}"#.to_string()),
         ]);
+        let client = reqwest::Client::new();
+        let tracker = RateLimitTracker::new();
         let res = create_check_run_at(
-            &api.base, "tok", "owner", "repo", "sha1", "Lineage", "sum", &[],
+            &api.base,
+            &client,
+            &tracker,
+            "tok",
+            "owner",
+            "repo",
+            "sha1",
+            "Lineage",
+            "sum",
+            &[],
         )
         .await;
         assert_eq!(res, Ok(42));
