@@ -36,10 +36,16 @@ struct CheckSuite {
 }
 
 #[derive(Deserialize)]
+struct Installation {
+    id: u64,
+}
+
+#[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
     repository: Option<Repository>,
     check_suite: Option<CheckSuite>,
+    installation: Option<Installation>,
 }
 
 async fn events(
@@ -148,6 +154,7 @@ async fn webhook(
     if pr_numbers.is_empty() {
         return Ok(StatusCode::OK);
     }
+    let payload_installation = parsed.installation.as_ref().map(|i| i.id);
     let s0 = storage::Storage::new(&config.database_url)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -165,11 +172,8 @@ async fn webhook(
                 config.app_id.as_deref().unwrap_or(""),
                 config.private_key.as_deref().unwrap_or(""),
             ) {
-                let inst: u64 = config
-                    .installation_id
-                    .as_deref()
-                    .unwrap_or_default()
-                    .parse()
+                let inst: u64 = payload_installation
+                    .or_else(|| config.installation_id.as_deref().and_then(|s| s.parse().ok()))
                     .unwrap_or(0);
                 let pr = pr_number;
                 let repo_clone = repo.clone();
