@@ -520,6 +520,3 @@ mod tests {
         assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
     }
 }
-
-
-
