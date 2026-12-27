@@ -114,31 +114,36 @@ impl Storage {
                 return Ok(rows);
             }
         }
-        let rows = sqlx::query_as::<_, (String, i64, f64, f64)>(
-            "SELECT file, line, req_per_min, err_rate FROM lines WHERE sha = ? ORDER BY file, line",
+        // Single query with LEFT JOIN + GROUP_CONCAT replaces the old N+1 pattern
+        // (1 query for lines + 2 queries per line for tests/endpoints). A 100-line
+        // diff used to issue 201 queries; now it issues 1.
+        let rows = sqlx::query_as::<_, (String, i64, f64, f64, String, String)>(
+            "SELECT l.file, l.line, l.req_per_min, l.err_rate,
+                      COALESCE(GROUP_CONCAT(DISTINCT lt.test_name), '') as tests,
+                      COALESCE(GROUP_CONCAT(DISTINCT le.endpoint), '') as endpoints
+                 FROM lines l
+                 LEFT JOIN line_tests lt ON lt.sha = l.sha AND lt.file = l.file AND lt.line = l.line
+                 LEFT JOIN line_endpoints le ON le.sha = l.sha AND le.file = l.file AND le.line = l.line
+                 WHERE l.sha = ?
+                 GROUP BY l.file, l.line, l.req_per_min, l.err_rate
+                 ORDER BY l.file, l.line",
         )
         .bind(sha)
         .fetch_all(&self.pool)
         .await?;
 
         let mut out = Vec::new();
-        for (file, line, req_per_min, err_rate) in rows {
-            let tests: Vec<String> = sqlx::query_scalar(
-                "SELECT test_name FROM line_tests WHERE sha = ? AND file = ? AND line = ?",
-            )
-            .bind(sha)
-            .bind(&file)
-            .bind(line)
-            .fetch_all(&self.pool)
-            .await?;
-            let endpoints: Vec<String> = sqlx::query_scalar(
-                "SELECT endpoint FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?",
-            )
-            .bind(sha)
-            .bind(&file)
-            .bind(line)
-            .fetch_all(&self.pool)
-            .await?;
+        for (file, line, req_per_min, err_rate, tests_str, endpoints_str) in rows {
+            let tests: Vec<String> = tests_str
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            let endpoints: Vec<String> = endpoints_str
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
             out.push(LineRecord {
                 file,
                 line,
@@ -473,5 +478,32 @@ mod tests {
         );
         // Now a real run_id exists: further claims are refused.
         assert!(!s.claim_check_run("Lineage", "abc").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn get_lines_returns_all_tests_and_endpoints() {
+        // Regression: get_lines must return every test and endpoint for a
+        // line in a single query (no N+1), not just the first one found.
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string(), "t2".to_string()],
+            &["/api".to_string(), "/web".to_string()],
+            10.0,
+            0.01,
+        )
+        .await
+        .unwrap();
+        let rows = s.get_lines("abc").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tests, vec!["t1".to_string(), "t2".to_string()]);
+        assert_eq!(
+            rows[0].endpoints,
+            vec!["/api".to_string(), "/web".to_string()]
+        );
     }
 }
