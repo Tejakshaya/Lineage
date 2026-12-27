@@ -181,14 +181,33 @@ impl Storage {
         name: &str,
         sha: &str,
     ) -> Result<Option<i64>, sqlx::Error> {
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT run_id FROM check_runs WHERE name = ? AND sha = ?")
-                .bind(name)
-                .bind(sha)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT run_id FROM check_runs WHERE name = ? AND sha = ? AND run_id > 0",
+        )
+        .bind(name)
+        .bind(sha)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|r| r.0))
     }
+
+    /// Atomically claim the right to create a check run for (name, sha).
+    /// Returns true if this caller won the claim (no other caller has claimed
+    /// yet), false if another caller already owns it. Uses a placeholder
+    /// run_id of 0; the winner must replace it with the real run_id via
+    /// save_check_run_id after creating the GitHub check run.
+    pub async fn claim_check_run(&self, name: &str, sha: &str) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "INSERT INTO check_runs (name, sha, run_id) VALUES (?, ?, 0)
+             ON CONFLICT(name, sha) DO NOTHING",
+        )
+        .bind(name)
+        .bind(sha)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub async fn save_check_run_id(
         &self,
         name: &str,

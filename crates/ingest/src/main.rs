@@ -16,9 +16,6 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::Mutex as TokioMutex;
-
-static CHECK_RUN_LOCK: TokioMutex<()> = TokioMutex::const_new(());
 
 /// Split "owner/repo" into (&owner, repo). Returns None if the value isn't a
 /// well-formed "owner/repo" so callers don't hit the GitHub API with empty
@@ -435,44 +432,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .zip(&messages)
                                 .map(|(a, m)| (a.file.as_str(), a.line as i64, m.as_str()))
                                 .collect();
-                            let _guard = CHECK_RUN_LOCK.lock().await;
-                            // Ensure a check run exists for this SHA, creating it if needed.
-                            // Create/update failures propagate so the job is NOT marked
-                            // completed when the check run could not be produced.
-                            let existing = storage
-                                .get_check_run_id("Lineage", &sha)
+                            // Atomically claim check-run creation rights so
+                            // multiple ingest instances don't create duplicate
+                            // GitHub check runs for the same SHA.
+                            let claimed = storage
+                                .claim_check_run("Lineage", &sha)
                                 .await
                                 .map_err(|e| e.to_string())?;
-                            match existing {
-                                Some(rid) => github::update_check_run(
+                            if claimed {
+                                let rid = github::create_check_run(
                                     config_for_worker.github_client.as_ref(),
                                     config_for_worker.rate_limit_tracker.as_ref(),
                                     &tok,
                                     &owner,
                                     &repo_name,
-                                    rid,
+                                    &sha,
+                                    "Lineage",
                                     &summary,
                                     &anns,
                                 )
-                                .await
-                                .map_err(|e| e.to_string())?,
-                                None => {
-                                    let rid = github::create_check_run(
+                                .await?;
+                                storage
+                                    .save_check_run_id("Lineage", &sha, rid)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                            } else {
+                                // Another instance owns this check run; update
+                                // it idempotently if it already has a real id.
+                                if let Some(rid) = storage
+                                    .get_check_run_id("Lineage", &sha)
+                                    .await
+                                    .map_err(|e| e.to_string())?
+                                {
+                                    github::update_check_run(
                                         config_for_worker.github_client.as_ref(),
                                         config_for_worker.rate_limit_tracker.as_ref(),
                                         &tok,
                                         &owner,
                                         &repo_name,
-                                        &sha,
-                                        "Lineage",
+                                        rid,
                                         &summary,
                                         &anns,
                                     )
-                                    .await?;
-                                    storage
-                                        .save_check_run_id("Lineage", &sha, rid)
-                                        .await
-                                        .map_err(|e| e.to_string())?;
+                                    .await
+                                    .map_err(|e| e.to_string())?;
                                 }
                             }
                             Ok(())
