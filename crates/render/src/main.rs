@@ -49,25 +49,47 @@ async fn handler(
     }
     let sha = p.sha.unwrap_or_default();
 
+    // Cancellation token: the stream selects on its 2s tick and on this token,
+    // and a guard cancels the token when the stream is dropped (client
+    // disconnect), so the poll loop stops explicitly instead of running until
+    // the next tick.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_in_loop = cancel.clone();
+
     let stream = async_stream::stream! {
+        let _guard = CancelOnDrop(cancel);
         let mut last_count: usize = 0;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
-            interval.tick().await;
-            let rows = storage.get_lines(&sha).await.unwrap_or_default();
-            if rows.len() != last_count {
-                for r in &rows {
-                    let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
-                    yield Ok(Event::default().data(json.to_string()));
+            tokio::select! {
+                _ = interval.tick() => {
+                    let rows = storage.get_lines(&sha).await.unwrap_or_default();
+                    if rows.len() != last_count {
+                        for r in &rows {
+                            let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
+                            yield Ok(Event::default().data(json.to_string()));
+                        }
+                        last_count = rows.len();
+                    } else {
+                        yield Ok(Event::default().comment("keep-alive"));
+                    }
                 }
-                last_count = rows.len();
-            } else {
-                yield Ok(Event::default().comment("keep-alive"));
+                _ = cancel_in_loop.cancelled() => break,
             }
         }
     };
 
     Ok(Sse::new(stream))
+}
+
+/// Cancels the associated token when dropped, so dropping the SSE stream
+/// (client disconnect) stops the polling loop explicitly.
+struct CancelOnDrop(tokio_util::sync::CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 #[cfg(test)]

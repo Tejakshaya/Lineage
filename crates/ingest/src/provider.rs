@@ -83,9 +83,11 @@ pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
 
 pub async fn fetch_prometheus(
     client: &reqwest::Client,
+    tracker: &crate::github::RateLimitTracker,
     base_url: &str,
     query: &str,
 ) -> Result<Vec<ProdHit>, String> {
+    tracker.throttle_if_needed().await;
     let url = format!(
         "{}/api/v1/query?query={}",
         base_url.trim_end_matches('/'),
@@ -96,6 +98,7 @@ pub async fn fetch_prometheus(
         .send()
         .await
         .map_err(|e| format!("fetch_prometheus: request failed: {e}"))?;
+    tracker.observe(rate_limit_remaining(&resp), rate_limit_reset(&resp));
     let status = resp.status();
     let text = resp
         .text()
@@ -106,6 +109,22 @@ pub async fn fetch_prometheus(
         return Err(format!("fetch_prometheus: HTTP {status}: {detail}"));
     }
     Ok(parse_prometheus(&text))
+}
+
+/// Extract X-RateLimit-Remaining header if present (0 if absent/unset).
+fn rate_limit_remaining(resp: &reqwest::Response) -> Option<u64> {
+    resp.headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+}
+
+/// Extract X-RateLimit-Reset (unix epoch) header if present.
+fn rate_limit_reset(resp: &reqwest::Response) -> Option<u64> {
+    resp.headers()
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
 }
 
 // ---- Codecov ----
@@ -211,12 +230,14 @@ pub fn build_codecov_url(base_url: &str, owner: &str, repo: &str, sha: &str) -> 
 /// Fetch coverage from Codecov with optional auth token.
 pub async fn fetch_codecov(
     client: &reqwest::Client,
+    tracker: &crate::github::RateLimitTracker,
     base_url: &str,
     owner: &str,
     repo: &str,
     sha: &str,
     token: Option<&str>,
 ) -> Result<Vec<CoverageEntry>, String> {
+    tracker.throttle_if_needed().await;
     let url = build_codecov_url(base_url, owner, repo, sha);
     let mut req = client.get(&url);
     if let Some(t) = token {
@@ -226,6 +247,7 @@ pub async fn fetch_codecov(
         .send()
         .await
         .map_err(|e| format!("fetch_codecov: request failed: {e}"))?;
+    tracker.observe(rate_limit_remaining(&resp), rate_limit_reset(&resp));
     let status = resp.status();
     let text = resp
         .text()
@@ -348,16 +370,20 @@ mod tests {
     #[tokio::test]
     async fn fetch_prometheus_errors_on_http_failure() {
         let client = reqwest::Client::new();
+        let tracker = crate::github::RateLimitTracker::new();
         let (base, _handle) = one_shot_server(500, r#"{"status":"error"}"#);
-        let err = fetch_prometheus(&client, &base, "query").await.unwrap_err();
+        let err = fetch_prometheus(&client, &tracker, &base, "query")
+            .await
+            .unwrap_err();
         assert!(err.contains("HTTP 500"), "got {err}");
     }
 
     #[tokio::test]
     async fn fetch_codecov_errors_on_http_failure() {
         let client = reqwest::Client::new();
+        let tracker = crate::github::RateLimitTracker::new();
         let (base, _handle) = one_shot_server(404, "not found");
-        let err = fetch_codecov(&client, &base, "o", "r", "sha", None)
+        let err = fetch_codecov(&client, &tracker, &base, "o", "r", "sha", None)
             .await
             .unwrap_err();
         assert!(err.contains("HTTP 404"), "got {err}");

@@ -1081,6 +1081,7 @@ dependencies = [
  "storage",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "urlencoding",
@@ -1712,6 +1713,7 @@ dependencies = [
  "sqlx",
  "storage",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

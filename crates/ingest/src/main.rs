@@ -65,6 +65,17 @@ struct PullRequestRef {
 }
 
 #[derive(Deserialize)]
+struct PullRequestHead {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct PullRequest {
+    number: u64,
+    head: PullRequestHead,
+}
+
+#[derive(Deserialize)]
 struct CheckSuite {
     head_sha: String,
     #[serde(default)]
@@ -78,6 +89,8 @@ struct Payload {
     action: Option<String>,
     repository: Option<Repository>,
     check_suite: Option<CheckSuite>,
+    #[serde(default)]
+    pull_request: Option<PullRequest>,
 }
 
 pub async fn events(
@@ -101,25 +114,47 @@ pub async fn events(
     };
     let storage = storage.clone();
 
+    // Cancellation token: the stream selects on its 2s tick and on this token,
+    // and a guard cancels the token when the stream is dropped (client
+    // disconnect), so the poll loop stops explicitly instead of running until
+    // the next tick.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_in_loop = cancel.clone();
+
     let stream = async_stream::stream! {
+        let _guard = CancelOnDrop(cancel);
         let mut last_count: usize = 0;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
-            interval.tick().await;
-            let rows = storage.get_lines(&sha).await.unwrap_or_default();
-            if rows.len() != last_count {
-                for r in &rows {
-                    let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
-                    yield Ok(Event::default().data(json.to_string()));
+            tokio::select! {
+                _ = interval.tick() => {
+                    let rows = storage.get_lines(&sha).await.unwrap_or_default();
+                    if rows.len() != last_count {
+                        for r in &rows {
+                            let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
+                            yield Ok(Event::default().data(json.to_string()));
+                        }
+                        last_count = rows.len();
+                    } else {
+                        yield Ok(Event::default().comment("keep-alive"));
+                    }
                 }
-                last_count = rows.len();
-            } else {
-                yield Ok(Event::default().comment("keep-alive"));
+                _ = cancel_in_loop.cancelled() => break,
             }
         }
     };
 
     Ok(Sse::new(stream))
+}
+
+/// Cancels the associated token when dropped, so dropping the SSE stream
+/// (client disconnect) stops the polling loop explicitly.
+struct CancelOnDrop(tokio_util::sync::CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 #[derive(Deserialize)]
@@ -161,21 +196,41 @@ pub async fn webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if event_type != "check_suite" {
-        return Ok(StatusCode::OK);
-    }
-    if parsed.action.as_deref() != Some("completed") {
-        return Ok(StatusCode::OK);
-    }
-    let check_suite = match parsed.check_suite {
-        Some(cs) => cs,
-        None => return Ok(StatusCode::OK),
+    // Resolve (sha, pr_numbers) from the event payload. We handle both
+    // check_suite completed (CI finished) and pull_request opened/synchronize/
+    // reopened (early annotation) so Lineage runs as soon as there is a head
+    // SHA to analyze, not only after CI completes.
+    let (sha, pr_numbers): (String, Vec<u64>) = match event_type {
+        "check_suite" => {
+            if parsed.action.as_deref() != Some("completed") {
+                return Ok(StatusCode::OK);
+            }
+            let cs = match parsed.check_suite {
+                Some(cs) => cs,
+                None => return Ok(StatusCode::OK),
+            };
+            if cs.conclusion.as_deref() != Some("success") {
+                return Ok(StatusCode::OK);
+            }
+            (
+                cs.head_sha.clone(),
+                cs.pull_requests.iter().map(|p| p.number).collect(),
+            )
+        }
+        "pull_request" => {
+            let action = parsed.action.as_deref().unwrap_or("");
+            if !matches!(action, "opened" | "synchronize" | "reopened") {
+                return Ok(StatusCode::OK);
+            }
+            let pr = match parsed.pull_request {
+                Some(pr) => pr,
+                None => return Ok(StatusCode::OK),
+            };
+            (pr.head.sha.clone(), vec![pr.number])
+        }
+        _ => return Ok(StatusCode::OK),
     };
-    if check_suite.conclusion.as_deref() != Some("success") {
-        return Ok(StatusCode::OK);
-    }
-    let sha = check_suite.head_sha.clone();
-    if sha.is_empty() {
+    if sha.is_empty() || pr_numbers.is_empty() {
         return Ok(StatusCode::OK);
     }
     let repo = parsed
@@ -183,12 +238,7 @@ pub async fn webhook(
         .as_ref()
         .map(|r| r.full_name.clone())
         .unwrap_or_default();
-    let pr_numbers: Vec<u64> = check_suite
-        .pull_requests
-        .iter()
-        .map(|pr| pr.number)
-        .collect();
-    if pr_numbers.is_empty() {
+    if repo.is_empty() {
         return Ok(StatusCode::OK);
     }
     let storage = config
@@ -357,6 +407,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let prod_hits = if config_for_worker.has_prometheus() {
                                 provider::fetch_prometheus(
                                     config_for_worker.github_client.as_ref(),
+                                    config_for_worker.rate_limit_tracker.as_ref(),
                                     config_for_worker.prometheus_url.as_deref().unwrap_or(""),
                                     config_for_worker
                                         .prometheus_query
@@ -371,6 +422,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let cov = if config_for_worker.has_codecov() {
                                 provider::fetch_codecov(
                                     config_for_worker.github_client.as_ref(),
+                                    config_for_worker.rate_limit_tracker.as_ref(),
                                     config_for_worker.codecov_url.as_deref().unwrap_or(""),
                                     &owner,
                                     &repo_name,
@@ -731,5 +783,31 @@ mod e2e_tests {
         assert_eq!(rows[0].line, 5);
         assert_eq!(rows[0].tests, vec!["t1".to_string()]);
         assert_eq!(rows[0].endpoints, vec!["/api".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn pull_request_opened_enqueues_job_e2e() {
+        // Regression: pull_request opened/synchronize/reopened events must
+        // enqueue a job for the PR head SHA, not return 200 silently.
+        let (storage, _url) = test_storage().await;
+        let mut config = Config::for_test();
+        config.storage = Some(storage.clone());
+
+        let body = r#"{"action":"opened","repository":{"full_name":"owner/repo"},"pull_request":{"number":7,"head":{"sha":"prheadsha"}}}"#;
+        let sig = compute_signature("test-webhook-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        headers.insert("x-github-event", "pull_request".parse().unwrap());
+
+        let result = webhook(State(config), headers, body.to_string()).await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE pr_key='owner/repo/7' AND sha='prheadsha'",
+        )
+        .fetch_one(&storage.pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "pull_request opened should enqueue a job");
     }
 }
