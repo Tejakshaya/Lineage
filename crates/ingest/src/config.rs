@@ -3,11 +3,16 @@ use storage::Storage;
 
 use crate::github::RateLimitTracker;
 
-/// A sensitive string whose bytes are zeroed when dropped, to shrink the
+/// A sensitive string whose bytes are overwritten when dropped, to shrink the
 /// window in which a plaintext secret (e.g. a GitHub App RSA private key)
-/// lives in process memory. Intentionally not Debug-printable. Env vars are
-/// still visible in /proc/<pid>/environ at the OS level; this only hardens
-/// in-process memory.
+/// lives in process memory.
+///
+/// WARNING: This is best-effort only. LLVM may elide the zeroing write, the
+/// allocator may keep the pages in RAM or swap, and the original `String`
+/// passed to [`SecretString::new`] may linger elsewhere (e.g. in env vars
+/// visible via /proc/<pid>/environ). For stronger guarantees use the
+/// `zeroize` crate. This only hardens in-process memory; it is not a security
+/// boundary.
 pub struct SecretString(Vec<u8>);
 
 impl SecretString {
@@ -21,7 +26,12 @@ impl SecretString {
 
 impl Drop for SecretString {
     fn drop(&mut self) {
-        self.0.fill(0);
+        // Volatile write to discourage LLVM from eliding the zeroing.
+        if !self.0.is_empty() {
+            unsafe {
+                std::ptr::write_bytes(self.0.as_mut_ptr(), 0, self.0.len());
+            }
+        }
     }
 }
 

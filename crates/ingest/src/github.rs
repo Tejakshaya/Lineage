@@ -160,6 +160,10 @@ pub async fn fetch_pr_base_sha(
     let pr: Pr = resp.error_for_status()?.json().await?;
     Ok(pr.base.sha)
 }
+/// Maximum diff size to fetch from GitHub. Prevents a massive PR from OOMing
+/// the ingest process.
+const MAX_DIFF_SIZE: usize = 1_048_576; // 1 MiB
+
 pub async fn fetch_pr_diff(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
@@ -168,7 +172,7 @@ pub async fn fetch_pr_diff(
     owner: &str,
     repo: &str,
     pr: u64,
-) -> Result<String, reqwest::Error> {
+) -> Result<String, String> {
     tracker.throttle_if_needed().await;
     let url = format!("{api_base}/repos/{owner}/{repo}/pulls/{pr}");
     let resp = client
@@ -176,11 +180,36 @@ pub async fn fetch_pr_diff(
         .bearer_auth(token)
         .header("Accept", "application/vnd.github.v3.diff")
         .send()
-        .await?;
+        .await
+        .map_err(|e| format!("fetch_pr_diff: request failed: {e}"))?;
     let (remaining, reset) = rate_limit_headers(&resp);
     tracker.observe(remaining, reset);
-    let text = resp.error_for_status()?.text().await?;
-    Ok(text)
+
+    let status_check = resp
+        .error_for_status()
+        .map_err(|e| format!("fetch_pr_diff: {e}"))?;
+
+    // Check content-length before reading the body.
+    if let Some(len) = status_check.content_length() {
+        if len as usize > MAX_DIFF_SIZE {
+            return Err(format!(
+                "fetch_pr_diff: content-length {len} exceeds limit {MAX_DIFF_SIZE}"
+            ));
+        }
+    }
+
+    let bytes = status_check
+        .bytes()
+        .await
+        .map_err(|e| format!("fetch_pr_diff: {e}"))?;
+    if bytes.len() > MAX_DIFF_SIZE {
+        return Err(format!(
+            "fetch_pr_diff: body {} exceeds limit {}",
+            bytes.len(),
+            MAX_DIFF_SIZE
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -427,5 +456,46 @@ mod tests {
         )
         .await;
         assert_eq!(res, Ok(42));
+    }
+
+    #[tokio::test]
+    async fn fetch_pr_diff_rejects_oversized_body() {
+        // Body larger than MAX_DIFF_SIZE (1 MiB) must be rejected even with a
+        // 2xx status and correct content-length.
+        let big = "x".repeat(MAX_DIFF_SIZE + 1);
+        let api = MockApi::start(vec![(200, big)]);
+        let client = reqwest::Client::new();
+        let tracker = RateLimitTracker::new();
+        let res = fetch_pr_diff(&client, &tracker, &api.base, "tok", "owner", "repo", 1).await;
+        assert!(res.is_err(), "expected Err for oversized diff, got Ok");
+    }
+
+    #[tokio::test]
+    async fn fetch_pr_diff_accepts_under_limit() {
+        let api = MockApi::start(vec![(200, "diff content".to_string())]);
+        let client = reqwest::Client::new();
+        let tracker = RateLimitTracker::new();
+        let res = fetch_pr_diff(&client, &tracker, &api.base, "tok", "owner", "repo", 1).await;
+        assert_eq!(res, Ok("diff content".to_string()));
+    }
+
+    #[tokio::test]
+    async fn update_check_run_retries_429_then_succeeds() {
+        let api = MockApi::start(vec![(429, "{}".to_string()), (200, "".to_string())]);
+        let client = reqwest::Client::new();
+        let tracker = RateLimitTracker::new();
+        let res = update_check_run(
+            &client,
+            &tracker,
+            &api.base,
+            "tok",
+            "owner",
+            "repo",
+            42,
+            "sum",
+            &[],
+        )
+        .await;
+        assert!(res.is_ok());
     }
 }

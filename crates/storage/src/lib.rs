@@ -237,7 +237,15 @@ impl Storage {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         sqlx::query(
-            "INSERT INTO jobs (pr_key, sha, base_sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
+            "INSERT INTO jobs (pr_key, sha, base_sha, repo, pr_number, status, attempts, next_run_at, created_at, error) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL) ON CONFLICT(pr_key, sha) DO UPDATE SET
+              base_sha = excluded.base_sha,
+              repo = excluded.repo,
+              pr_number = excluded.pr_number,
+              status = 'pending',
+              attempts = 0,
+              next_run_at = excluded.next_run_at,
+              created_at = excluded.created_at,
+              error = NULL",
         )
         .bind(pr_key)
         .bind(sha)
@@ -505,5 +513,56 @@ mod tests {
             rows[0].endpoints,
             vec!["/api".to_string(), "/web".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn enqueue_job_resets_dead_letter() {
+        // Re-enqueueing a dead_letter job (same pr_key, sha) must reset it to
+        // pending so transient failures are not permanently stuck.
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+
+        // First enqueue creates a pending job.
+        s.enqueue_job("k", "abc", "base1", "owner/repo", 1)
+            .await
+            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM jobs WHERE pr_key='k' AND sha='abc'")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "pending");
+
+        // Manually mark it dead_letter (simulating worker exhaustion).
+        sqlx::query(
+            "UPDATE jobs SET status='dead_letter', error='boom' WHERE pr_key='k' AND sha='abc'",
+        )
+        .execute(&s.pool)
+        .await
+        .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM jobs WHERE pr_key='k' AND sha='abc'")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "dead_letter");
+
+        // Re-enqueue should reset it to pending.
+        s.enqueue_job("k", "abc", "base2", "owner/repo", 1)
+            .await
+            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM jobs WHERE pr_key='k' AND sha='abc'")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "pending");
+        let attempts: i64 =
+            sqlx::query_scalar("SELECT attempts FROM jobs WHERE pr_key='k' AND sha='abc'")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 0);
     }
 }
