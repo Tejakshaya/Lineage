@@ -1710,8 +1710,9 @@ dependencies = [
  "serde_json",
  "sqlx",
  "storage",
- "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

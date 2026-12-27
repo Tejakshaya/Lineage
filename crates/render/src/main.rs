@@ -14,11 +14,13 @@ use storage::Storage;
 #[derive(Deserialize)]
 struct Params {
     sha: Option<String>,
-    token: Option<String>,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
     let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
     let shared = Arc::new(Storage::new(&db).await?);
     let app = Router::new()
@@ -41,7 +43,6 @@ async fn handler(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.to_string())
-        .or(p.token.clone())
         .unwrap_or_default();
     if !expected.is_empty() && provided != expected {
         return Err(StatusCode::UNAUTHORIZED);

@@ -85,6 +85,9 @@ pub struct AnnotatedLine {
     pub endpoints: Vec<String>,
     pub req_per_min: f64,
     pub err_rate: f64,
+    /// True when coverage data mapped to this line (test names may still be
+    /// empty, e.g. Codecov v2 coverage arrays without test attribution).
+    pub has_coverage: bool,
 }
 
 /// Contract: CoverageEntry.line and ProdHit.line are BASE (pre-PR / old)
@@ -215,6 +218,8 @@ pub fn correlate(
                     entry.endpoints.push(e.clone());
                 }
             }
+            // Sum traffic across all series mapped to this line; deduping by
+            // endpoint here would drop legitimate distinct series.
             entry.req_per_min += p.req_per_min;
             if p.err_rate > entry.err_rate {
                 entry.err_rate = p.err_rate;
@@ -268,7 +273,7 @@ pub fn correlate(
                 .get(&(file.clone(), *line))
                 .cloned()
                 .unwrap_or_default();
-            let (endpoints, req, err) = match prod_map.get(&(file.clone(), *line)) {
+            let (endpoints, req, err_rate) = match prod_map.get(&(file.clone(), *line)) {
                 Some(p) => (p.endpoints.clone(), p.req_per_min, p.err_rate),
                 None => (vec![], 0.0, 0.0),
             };
@@ -278,7 +283,8 @@ pub fn correlate(
                 tests,
                 endpoints,
                 req_per_min: req,
-                err_rate: err,
+                err_rate,
+                has_coverage: cov_map.contains_key(&(file.clone(), *line)),
             }
         })
         .collect()
@@ -899,5 +905,57 @@ mod tests {
         assert_eq!(out[0].line, 1);
         assert_eq!(out[1].line, 2);
         assert_eq!(out[2].line, 3);
+    }
+
+    #[test]
+    fn correlate_sums_prod_traffic_across_series() {
+        // Regression: merging per-line prod hits must sum every series, even
+        // when they share an endpoint, rather than only adding the first.
+        let hunks = vec![hunk(
+            "a.rs",
+            "a.rs",
+            1,
+            1,
+            3,
+            3,
+            vec![Some(1), Some(2), Some(3)],
+        )];
+        let prod = vec![
+            ProdHit {
+                file: "a.rs".into(),
+                line: 2,
+                endpoints: vec!["/a".into()],
+                req_per_min: 5.0,
+                err_rate: 0.0,
+            },
+            ProdHit {
+                file: "a.rs".into(),
+                line: 2,
+                endpoints: vec!["/a".into()],
+                req_per_min: 7.0,
+                err_rate: 0.1,
+            },
+        ];
+        let out = correlate(&hunks, &[], &prod);
+        let row = out.iter().find(|a| a.line == 2).unwrap();
+        assert_eq!(row.endpoints, vec!["/a"]);
+        assert_eq!(row.req_per_min, 12.0);
+        assert!((row.err_rate - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn correlate_marks_coverage_without_test_names() {
+        // Codecov v2 coverage arrays carry line coverage but no test names;
+        // correlation must still flag the line as covered.
+        let hunks = vec![hunk("a.rs", "a.rs", 1, 1, 1, 1, vec![Some(1)])];
+        let cov = vec![CoverageEntry {
+            file: "a.rs".into(),
+            line: 1,
+            tests: vec![],
+        }];
+        let out = correlate(&hunks, &cov, &[]);
+        let row = out.iter().find(|a| a.line == 1).unwrap();
+        assert!(row.has_coverage);
+        assert!(row.tests.is_empty());
     }
 }

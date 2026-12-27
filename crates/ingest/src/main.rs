@@ -1,10 +1,6 @@
-#![allow(clippy::all)]
-#![allow(dead_code)]
-#![allow(unused_variables)]
 mod config;
 mod github;
 mod provider;
-use crate::github::RateLimitTracker;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -28,13 +24,35 @@ static CHECK_RUN_LOCK: TokioMutex<()> = TokioMutex::const_new(());
 /// well-formed "owner/repo" so callers don't hit the GitHub API with empty
 /// segments (which fail silently).
 fn split_repo(repo: &str) -> Option<(String, String)> {
-    let mut parts = repo.splitn(2, '/');
-    let owner = parts.next()?;
-    let repo_name = parts.next()?;
+    let (owner, repo_name) = repo.split_once('/')?;
     if owner.is_empty() || repo_name.is_empty() {
         return None;
     }
     Some((owner.to_string(), repo_name.to_string()))
+}
+
+/// Human-readable annotation message for one correlated line. Prefers test
+/// names, then production endpoints, then notes coverage without test names
+/// (Codecov v2 coverage arrays), and finally reports the absence of data.
+fn annotation_message(a: &correlator::AnnotatedLine) -> String {
+    let msg = if !a.tests.is_empty() {
+        format!("Covered by test(s): {}", a.tests.join(", "))
+    } else if !a.endpoints.is_empty() {
+        format!(
+            "Production traffic on {} (~{} req/min)",
+            a.endpoints.join(", "),
+            a.req_per_min.round() as i64
+        )
+    } else if a.has_coverage {
+        "Covered (test names unavailable from coverage provider)".to_string()
+    } else {
+        "No coverage or production traffic data for this line".to_string()
+    };
+    if msg.chars().count() > 400 {
+        msg.chars().take(400).collect::<String>() + "..."
+    } else {
+        msg
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,16 +75,10 @@ struct CheckSuite {
 }
 
 #[derive(Deserialize)]
-struct Installation {
-    id: u64,
-}
-
-#[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
     repository: Option<Repository>,
     check_suite: Option<CheckSuite>,
-    installation: Option<Installation>,
 }
 
 async fn events(
@@ -80,7 +92,6 @@ async fn events(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.to_string())
-        .or_else(|| p.token.clone())
         .unwrap_or_default();
     if !expected.is_empty() && provided != expected {
         return Err(StatusCode::UNAUTHORIZED);
@@ -115,7 +126,6 @@ async fn events(
 #[derive(Deserialize)]
 struct EventParams {
     sha: Option<String>,
-    token: Option<String>,
 }
 
 #[tracing::instrument(skip(config, headers, body))]
@@ -200,17 +210,14 @@ async fn webhook(
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let tok = match jwt.as_deref() {
-        Some(j) => match github::installation_token(
+        Some(j) => github::installation_token(
             config.github_client.as_ref(),
             config.rate_limit_tracker.as_ref(),
             j,
             inst,
         )
         .await
-        {
-            Ok(t) => Some(t),
-            Err(_) => None,
-        },
+        .ok(),
         None => None,
     };
     let (owner, repo_name) = match split_repo(&repo) {
@@ -243,9 +250,13 @@ async fn webhook(
         if !should {
             continue;
         }
-        let _ = storage
+        if let Err(e) = storage
             .enqueue_job(&key, &sha, &base_sha, &repo, pr_number as i64)
-            .await;
+            .await
+        {
+            tracing::error!(error = %e, "failed to enqueue job");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
     }
     Ok(StatusCode::OK)
 }
@@ -274,11 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     let mut config = Config::from_env();
     let shared = Arc::new(storage::Storage::new(&config.database_url).await?);
-    let client = Arc::new(reqwest::Client::new());
-    let tracker = Arc::new(RateLimitTracker::new());
     config.storage = Some(shared.clone());
-    config.github_client = client.clone();
-    config.rate_limit_tracker = tracker.clone();
     let config_for_worker = config.clone();
     let app = Router::new()
         .route("/webhook", post(webhook))
@@ -287,7 +294,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/metrics", get(metrics))
         .with_state(config);
     let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_worker = shutdown.clone();
     for _ in 0..4 {
         let shutdown_worker = shutdown.clone();
         let config_for_worker = config_for_worker.clone();
@@ -325,7 +331,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // process
                         let start = std::time::Instant::now();
                         let result: Result<(), String> = async {
-                            if !config_for_worker.has_github_credentials() { return Ok(()); }
+                            if !config_for_worker.has_github_credentials() {
+                                return Err("GitHub App credentials not configured".to_string());
+                            }
                             let jwt = github::make_jwt(
                                 config_for_worker.app_id.as_deref().unwrap_or(""),
                                 config_for_worker
@@ -400,21 +408,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             };
                             let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                             for a in &annotated {
-                                if let Err(e) = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests, &a.endpoints, a.req_per_min, a.err_rate).await {
-                                    tracing::error!("insert_line failed: {e}");
-                                }
+                                storage
+                                    .insert_line(
+                                        &sha,
+                                        &a.file,
+                                        a.line as i64,
+                                        &a.tests,
+                                        &a.endpoints,
+                                        a.req_per_min,
+                                        a.err_rate,
+                                    )
+                                    .await
+                                    .map_err(|e| format!("insert_line {}:{} : {e}", a.file, a.line))?;
                             }
                             let summary = format!("{} hunks annotated", hunks.len());
-                            let messages: Vec<String> = annotated.iter().take(50).map(|a| {
-                                format!("tests: {} | endpoints: {} | {:.0} req/min | {:.2}% err",
-                                    a.tests.join(", "), a.endpoints.join(", "), a.req_per_min, a.err_rate * 100.0)
-                            }).collect();
-                            let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).zip(messages.iter()).map(|(a, m)| (a.file.as_str(), a.line as i64, m.as_str())).collect();
+                            let messages: Vec<String> = annotated
+                                .iter()
+                                .take(50)
+                                .map(annotation_message)
+                                .collect();
+                            let anns: Vec<(&str, i64, &str)> = annotated
+                                .iter()
+                                .take(50)
+                                .zip(&messages)
+                                .map(|(a, m)| (a.file.as_str(), a.line as i64, m.as_str()))
+                                .collect();
                             let _guard = CHECK_RUN_LOCK.lock().await;
                             // Ensure a check run exists for this SHA, creating it if needed.
                             // Create/update failures propagate so the job is NOT marked
                             // completed when the check run could not be produced.
-                            let existing = storage.get_check_run_id("Lineage", &sha).await.ok().flatten();
+                            let existing = storage
+                                .get_check_run_id("Lineage", &sha)
+                                .await
+                                .map_err(|e| e.to_string())?;
                             match existing {
                                 Some(rid) => github::update_check_run(
                                     config_for_worker.github_client.as_ref(),
@@ -527,5 +553,86 @@ mod tests {
         headers.insert("x-hub-signature-256", sig.parse().unwrap());
         let result = webhook(State(config), headers, body.to_string()).await;
         assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
+    }
+
+    #[test]
+    fn annotation_message_prefers_test_names() {
+        let a = correlator::AnnotatedLine {
+            file: "a.rs".into(),
+            line: 1,
+            tests: vec!["t1".into()],
+            endpoints: vec!["/x".into()],
+            req_per_min: 100.0,
+            err_rate: 0.0,
+            has_coverage: true,
+        };
+        assert_eq!(annotation_message(&a), "Covered by test(s): t1");
+    }
+
+    #[test]
+    fn annotation_message_uses_endpoints_when_no_tests() {
+        let a = correlator::AnnotatedLine {
+            file: "a.rs".into(),
+            line: 2,
+            tests: vec![],
+            endpoints: vec!["/x".into(), "/y".into()],
+            req_per_min: 12.5,
+            err_rate: 0.0,
+            has_coverage: false,
+        };
+        assert_eq!(
+            annotation_message(&a),
+            "Production traffic on /x, /y (~13 req/min)"
+        );
+    }
+
+    #[test]
+    fn annotation_message_notes_coverage_without_test_names() {
+        let a = correlator::AnnotatedLine {
+            file: "a.rs".into(),
+            line: 3,
+            tests: vec![],
+            endpoints: vec![],
+            req_per_min: 0.0,
+            err_rate: 0.0,
+            has_coverage: true,
+        };
+        assert_eq!(
+            annotation_message(&a),
+            "Covered (test names unavailable from coverage provider)"
+        );
+    }
+
+    #[test]
+    fn annotation_message_reports_no_data() {
+        let a = correlator::AnnotatedLine {
+            file: "a.rs".into(),
+            line: 4,
+            tests: vec![],
+            endpoints: vec![],
+            req_per_min: 0.0,
+            err_rate: 0.0,
+            has_coverage: false,
+        };
+        assert_eq!(
+            annotation_message(&a),
+            "No coverage or production traffic data for this line"
+        );
+    }
+
+    #[test]
+    fn annotation_message_truncates_long_messages() {
+        let a = correlator::AnnotatedLine {
+            file: "a.rs".into(),
+            line: 5,
+            tests: vec!["x".repeat(500)],
+            endpoints: vec![],
+            req_per_min: 0.0,
+            err_rate: 0.0,
+            has_coverage: true,
+        };
+        let msg = annotation_message(&a);
+        assert!(msg.chars().count() <= 403);
+        assert!(msg.ends_with("..."));
     }
 }

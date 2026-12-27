@@ -47,55 +47,61 @@ impl Storage {
         req_per_min: f64,
         err_rate: f64,
     ) -> Result<(), sqlx::Error> {
+        // Wrap the line row and its test/endpoint children in one transaction so a
+        // failure mid-write cannot leave a line updated with stale (or missing)
+        // children. The worker propagates errors, so the job retries instead of
+        // posting a check run built from partial data.
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO lines (sha, file, line, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(sha, file, line) DO UPDATE SET
-               req_per_min = excluded.req_per_min,
-               err_rate = excluded.err_rate",
-        )
-        .bind(sha)
-        .bind(file)
-        .bind(line)
-        .bind(req_per_min)
-        .bind(err_rate)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query("DELETE FROM line_tests WHERE sha = ? AND file = ? AND line = ?")
-            .bind(sha)
-            .bind(file)
-            .bind(line)
-            .execute(&mut *tx)
-            .await?;
-        for t in tests {
+        {
+            let tx = &mut *tx;
             sqlx::query(
-                "INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)",
+                "INSERT INTO lines (sha, file, line, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(sha, file, line) DO UPDATE SET
+                   req_per_min = excluded.req_per_min,
+                   err_rate = excluded.err_rate",
             )
             .bind(sha)
             .bind(file)
             .bind(line)
-                .bind(t)
-                .execute(&mut *tx)
-            .await?;
-        }
-
-        sqlx::query("DELETE FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?")
-            .bind(sha)
-            .bind(file)
-            .bind(line)
+            .bind(req_per_min)
+            .bind(err_rate)
             .execute(&mut *tx)
             .await?;
-        for e in endpoints {
-            sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
+
+            sqlx::query("DELETE FROM line_tests WHERE sha = ? AND file = ? AND line = ?")
                 .bind(sha)
                 .bind(file)
                 .bind(line)
-                .bind(e)
                 .execute(&mut *tx)
                 .await?;
-        }
+            for t in tests {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)",
+                )
+                .bind(sha)
+                .bind(file)
+                .bind(line)
+                .bind(t)
+                .execute(&mut *tx)
+                .await?;
+            }
 
+            sqlx::query("DELETE FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?")
+                .bind(sha)
+                .bind(file)
+                .bind(line)
+                .execute(&mut *tx)
+                .await?;
+            for e in endpoints {
+                sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
+                    .bind(sha)
+                    .bind(file)
+                    .bind(line)
+                    .bind(e)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         tx.commit().await?;
         self.cache.invalidate(sha);
         Ok(())
@@ -363,6 +369,40 @@ mod tests {
             vec![("a.rs", 5), ("a.rs", 100), ("b.rs", 20)],
             "get_lines must return deterministic order"
         );
+    }
+
+    #[tokio::test]
+    async fn insert_line_replaces_test_and_endpoint_children() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string()],
+            &["/old".to_string()],
+            1.0,
+            0.0,
+        )
+        .await
+        .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t2".to_string()],
+            &["/new".to_string()],
+            2.0,
+            0.1,
+        )
+        .await
+        .unwrap();
+        let rows = s.get_lines("abc").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tests, vec!["t2".to_string()]);
+        assert_eq!(rows[0].endpoints, vec!["/new".to_string()]);
+        assert!((rows[0].req_per_min - 2.0).abs() < 1e-9);
     }
 
     #[tokio::test]

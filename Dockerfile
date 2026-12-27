@@ -9,6 +9,6 @@ RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/
     && mkdir -p /data && chown -R lineage:lineage /data
 COPY --from=builder /app/target/release/ingest /usr/local/bin/ingest
 COPY --from=builder /app/target/release/render /usr/local/bin/render
+RUN mkdir -p /data && chown -R lineage:lineage /data
 USER lineage
 CMD ["sh", "-c", "ingest & render & wait"]
-EOF

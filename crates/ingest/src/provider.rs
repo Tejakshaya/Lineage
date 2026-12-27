@@ -91,15 +91,20 @@ pub async fn fetch_prometheus(base_url: &str, query: &str) -> Result<Vec<ProdHit
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default();
-    let resp = client.get(&url).send().await
+    let resp = client
+        .get(&url)
+        .send()
+        .await
         .map_err(|e| format!("fetch_prometheus: request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("fetch_prometheus: HTTP {}", resp.status()));
-    }
+    let status = resp.status();
     let text = resp
         .text()
         .await
         .map_err(|e| format!("fetch_prometheus: read body failed: {e}"))?;
+    if !status.is_success() {
+        let detail: String = text.chars().take(500).collect();
+        return Err(format!("fetch_prometheus: HTTP {status}: {detail}"));
+    }
     Ok(parse_prometheus(&text))
 }
 
@@ -238,6 +243,28 @@ pub async fn fetch_codecov(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// One-shot HTTP server returning the given status/body, for testing fetch
+    /// error handling without external services.
+    fn one_shot_server(status: u16, body: &'static str) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+        (base, handle)
+    }
 
     #[test]
     fn prometheus_parses_success() {
@@ -319,5 +346,21 @@ mod tests {
     fn build_codecov_url_trims_trailing_slash() {
         let url = build_codecov_url("http://codecov/", "o", "r", "s");
         assert_eq!(url, "http://codecov/api/v2/repos/o/r/commits/s/coverage/");
+    }
+
+    #[tokio::test]
+    async fn fetch_prometheus_errors_on_http_failure() {
+        let (base, _handle) = one_shot_server(500, r#"{"status":"error"}"#);
+        let err = fetch_prometheus(&base, "query").await.unwrap_err();
+        assert!(err.contains("HTTP 500"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn fetch_codecov_errors_on_http_failure() {
+        let (base, _handle) = one_shot_server(404, "not found");
+        let err = fetch_codecov(&base, "o", "r", "sha", None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("HTTP 404"), "got {err}");
     }
 }

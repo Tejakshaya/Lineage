@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const RATE_LIMIT_SAFETY_REMAINING: usize = 10;
-
 /// Tracks GitHub API rate-limit state so callers respect per-installation
 /// budgeting (5000/hr) and back off before hitting 429/secondary limits.
 pub struct RateLimitTracker {
@@ -52,13 +50,18 @@ impl RateLimitTracker {
         reset.saturating_sub(now)
     }
 
-    /// Sleep if we're at/below the safety threshold or within the reset window.
-    pub fn throttle_if_needed(&self) {
-        let remaining = self.remaining.load(Ordering::Relaxed);
-        if remaining == 0 {
+    /// Sleep before the next call when the primary rate limit is exhausted
+    /// (remaining == 0), until the reset timestamp. Deliberately does not sleep
+    /// while tokens remain: GitHub returns 403/429 when a request would exceed
+    /// the limit, and callers retry with backoff. When no reset timestamp is
+    /// available yet, fall back to a short backoff instead of spinning.
+    pub async fn throttle_if_needed(&self) {
+        if self.remaining.load(Ordering::Relaxed) == 0 {
             let wait = self.seconds_until_reset();
             if wait > 0 {
-                std::thread::sleep(Duration::from_secs(wait.max(1)));
+                tokio::time::sleep(Duration::from_secs(wait.max(1))).await;
+            } else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
     }
@@ -111,7 +114,7 @@ pub async fn installation_token(
     jwt: &str,
     installation_id: u64,
 ) -> Result<String, reqwest::Error> {
-    tracker.throttle_if_needed();
+    tracker.throttle_if_needed().await;
     let url = format!(
         "https://api.github.com/app/installations/{}/access_tokens",
         installation_id
@@ -136,7 +139,7 @@ pub async fn fetch_pr_base_sha(
     repo: &str,
     pr: u64,
 ) -> Result<String, reqwest::Error> {
-    tracker.throttle_if_needed();
+    tracker.throttle_if_needed().await;
     #[derive(serde::Deserialize)]
     struct Base {
         sha: String,
@@ -168,7 +171,7 @@ pub async fn fetch_pr_diff(
     repo: &str,
     pr: u64,
 ) -> Result<String, reqwest::Error> {
-    tracker.throttle_if_needed();
+    tracker.throttle_if_needed().await;
     let url = format!(
         "https://api.github.com/repos/{}/{}/pulls/{}",
         owner, repo, pr
@@ -185,6 +188,7 @@ pub async fn fetch_pr_diff(
     Ok(text)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_check_run(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
@@ -214,6 +218,7 @@ pub async fn create_check_run(
 /// Create a check run, retrying on 429/403 with backoff. Returns `Err` if the
 /// check run cannot be created after retries, so callers must not treat failure
 /// as success (previously returned `Ok(None)` and silently marked the job done).
+#[allow(clippy::too_many_arguments)]
 pub async fn create_check_run_at(
     api_base: &str,
     client: &reqwest::Client,
@@ -239,7 +244,7 @@ pub async fn create_check_run_at(
     let url = format!("{api_base}/repos/{}/{}/check-runs", owner, repo);
     let mut last_err = String::from("create_check_run failed after 4 attempts");
     for attempt in 0..4u32 {
-        tracker.throttle_if_needed();
+        tracker.throttle_if_needed().await;
         let resp = client
             .post(&url)
             .bearer_auth(token)
@@ -273,6 +278,7 @@ pub async fn create_check_run_at(
     Err(last_err)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn update_check_run(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
@@ -283,15 +289,22 @@ pub async fn update_check_run(
     summary: &str,
     annotations: &[(&str, i64, &str)],
 ) -> Result<(), reqwest::Error> {
-    tracker.throttle_if_needed();
-    let ann: Vec<_> = annotations.iter().map(|(f, l, m)| serde_json::json!({
-        "path": f, "start_line": l, "end_line": l, "annotation_level": "notice", "message": m
-    })).collect();
+    tracker.throttle_if_needed().await;
     let url = format!(
         "https://api.github.com/repos/{}/{}/check-runs/{}",
         owner, repo, run_id
     );
-    let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary, "annotations": ann } });
+    let ann: Vec<_> = annotations
+        .iter()
+        .map(|(f, l, m)| {
+            serde_json::json!({
+                "path": f, "start_line": l, "end_line": l, "annotation_level": "notice", "message": m
+            })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "output": { "title": "Lineage", "summary": summary, "annotations": ann }
+    });
     let resp = client
         .patch(&url)
         .bearer_auth(token)
@@ -311,8 +324,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
-
-    const KEY: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgwMb5b8fFjX0zP\n...placeholder...\n-----END RSA PRIVATE KEY-----";
 
     /// Throwaway HTTP server that responds to requests in sequence with the
     /// given (status, body) pairs, then keeps returning the last response so

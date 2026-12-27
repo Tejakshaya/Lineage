@@ -242,7 +242,7 @@ Runs both ingest and render in one container (`ingest & render & wait`). Splitti
 ## Roadmap - what's next
 
 - integration/e2e tests for worker + webhook + SSE flow (currently zero)
-- AST symbol anchoring fallback for Go/Python (line translation beyond hunks)
+- AST symbol anchoring fallback for Go/Python (line translation beyond hunks; not implemented)
 - split ingest and render into separate containers
 - persistent DB volume (move off `/tmp`, fix world-writable)
 - broader language support beyond Go/Python
