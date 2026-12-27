@@ -1,9 +1,16 @@
 use crate::DiffHunk;
 use regex::Regex;
+use std::sync::OnceLock;
+
+static HUNK_RE: OnceLock<Regex> = OnceLock::new();
+
+fn hunk_re() -> &'static Regex {
+    HUNK_RE.get_or_init(|| Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap())
+}
 
 pub fn parse_diff(diff: &str) -> Vec<DiffHunk> {
     tracing::debug!(diff_len = diff.len(), "parsing diff");
-    let re_hunk = Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap();
+    let re_hunk = hunk_re();
 
     let mut hunks: Vec<DiffHunk> = Vec::new();
     let mut lines = diff.lines().peekable();
@@ -201,10 +208,24 @@ fn split_diff_git_paths(rest: &str) -> Option<(String, String)> {
     }
 
     // Rejoin unquoted paths that contain spaces: git normally quotes them, but
-    // if an unquoted path slipped through, merge extra tokens at the `b/` boundary.
+    // if an unquoted path slipped through, find the `b/` boundary that best
+    // balances old/new path token counts (git format: `a/<old> b/<new>`).
+    // Paths containing `b/` with spaces are genuinely ambiguous without quotes.
     if tokens.len() > 2 && tokens.iter().all(|t| !t.1) {
-        if let Some(i) = tokens.iter().skip(1).position(|t| t.0.starts_with("b/")) {
-            let i = i + 1;
+        let mut best_i = None;
+        let mut best_diff = usize::MAX;
+        for (i, t) in tokens.iter().enumerate().skip(1) {
+            if t.0.starts_with("b/") {
+                let old_count = i.saturating_sub(1); // tokens after `a/`
+                let new_count = tokens.len() - i; // tokens after `b/`
+                let diff = old_count.abs_diff(new_count);
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_i = Some(i);
+                }
+            }
+        }
+        if let Some(i) = best_i {
             let first = tokens[..i]
                 .iter()
                 .map(|t| t.0.as_str())
@@ -215,7 +236,6 @@ fn split_diff_git_paths(rest: &str) -> Option<(String, String)> {
                 .map(|t| t.0.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            // strip prefixes and return
             let old = first.strip_prefix("a/").unwrap_or(&first).to_string();
             let new = second.strip_prefix("b/").unwrap_or(&second).to_string();
             return Some((old, new));
