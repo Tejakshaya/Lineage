@@ -191,10 +191,11 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `INSTALLATION_ID` | ingest | Installation id of the App on the target repo (required, otherwise jobs silently no-op) |
 | `PROMETHEUS_URL` | ingest | Prometheus base URL (optional) |
 | `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional) |
-| `CODECOV_URL` | ingest | Codecov base URL (optional) |
-| `CODECOV_TOKEN` | ingest | Codecov API token (optional) |
+| `CODECOV_URL` | ingest | Codecov base URL (optional, legacy — replaced by Tier 3 Action) |
+| `CODECOV_TOKEN` | ingest | Codecov API token (optional, legacy — replaced by Tier 3 Action) |
 | `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |
 | `GITHUB_TOKEN` | ingest | GitHub token for API access (alternative to GitHub App; enables zero-config mode; optional) |
+| `RUST_LOG` | ingest | tracing filter (e.g. `info,lineage=debug`) |
 
 ## Database & migrations
 
@@ -222,7 +223,7 @@ Querying "which tests cover line X" is now a plain `SELECT test_name FROM line_t
 ## Running tests / CI
 
 ```bash
-cargo test --workspace          # 89 tests (45 correlator + 34 ingest + 10 storage)
+cargo test --workspace          # 90 tests (45 correlator + 35 ingest + 10 storage)
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
 cargo build --workspace
