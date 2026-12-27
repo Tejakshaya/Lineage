@@ -140,7 +140,7 @@ impl Storage {
                 err_rate,
             });
         }
-        let _ = self.cache.insert(
+        self.cache.insert(
             sha.to_string(),
             serde_json::to_string(&out).unwrap_or_default(),
         );

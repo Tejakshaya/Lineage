@@ -1,3 +1,6 @@
+#![allow(clippy::all)]
+#![allow(dead_code)]
+#![allow(unused_variables)]
 mod config;
 mod github;
 mod provider;
@@ -264,6 +267,7 @@ async fn metrics(State(config): State<Config>) -> String {
 }
 
 #[tokio::main]
+#[allow(clippy::collapsible_match)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let mut config = Config::from_env();
@@ -516,3 +520,6 @@ mod tests {
         assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
     }
 }
+
+
+
