@@ -8,7 +8,6 @@ use crate::github::RateLimitTracker;
 /// lives in process memory. Intentionally not Debug-printable. Env vars are
 /// still visible in /proc/<pid>/environ at the OS level; this only hardens
 /// in-process memory.
-#[derive(Clone)]
 pub struct SecretString(Vec<u8>);
 
 impl SecretString {
@@ -32,7 +31,7 @@ pub struct Config {
     pub database_url: String,
     pub webhook_secret: Option<String>,
     pub app_id: Option<String>,
-    pub private_key: Option<SecretString>,
+    pub private_key: Option<Arc<SecretString>>,
     pub installation_id: Option<String>,
     pub prometheus_url: Option<String>,
     pub prometheus_query: Option<String>,
@@ -80,7 +79,10 @@ impl Config {
                 .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string()),
             webhook_secret: std::env::var("WEBHOOK_SECRET").ok(),
             app_id: std::env::var("APP_ID").ok(),
-            private_key: std::env::var("PRIVATE_KEY").ok().map(SecretString::new),
+            private_key: std::env::var("PRIVATE_KEY")
+                .ok()
+                .map(SecretString::new)
+                .map(Arc::new),
             installation_id: std::env::var("INSTALLATION_ID").ok(),
             prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
             prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
@@ -99,7 +101,7 @@ impl Config {
             database_url: DEFAULT_DATABASE_URL.to_string(),
             webhook_secret: Some("test-webhook-secret".into()),
             app_id: Some("test-app-id".into()),
-            private_key: Some(SecretString::new("test-private-key")),
+            private_key: Some(Arc::new(SecretString::new("test-private-key"))),
             installation_id: Some("123".into()),
             prometheus_url: Some("http://test-prometheus".into()),
             prometheus_query: Some("rate(http_requests_total[5m])".into()),
