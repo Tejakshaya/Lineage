@@ -24,7 +24,7 @@
 
 ## What it is
 
-Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** and **production telemetry** and emits annotated lines via SSE JSON events and a GitHub Check Run:
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** (via `cargo llvm-cov --per-test` in CI) and **production telemetry** (optional, via Prometheus) -- and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
 - which production endpoints hit it
@@ -130,9 +130,15 @@ Create a `.env` (or export) with:
 export DATABASE_URL="sqlite:///tmp/lineage.db?mode=rwc"
 export WEBHOOK_SECRET="your-webhook-hmac-secret"   # unset → webhook returns 401
 export SSE_TOKEN="your-sse-token"                  # unset → SSE auth skipped
-export APP_ID="123456"
-export INSTALLATION_ID="123456789"
-export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
+# GitHub auth: EITHER a GitHub App (APP_ID + PRIVATE_KEY + INSTALLATION_ID)
+# OR a personal/Actions token for zero-config mode:
+export GITHUB_TOKEN="ghp_..."                      # alternative to GitHub App
+# export APP_ID="123456"
+# export INSTALLATION_ID="123456789"
+# export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
+# Optional production telemetry (Prometheus):
+# export PROMETHEUS_URL="http://prometheus:9090"
+# export PROMETHEUS_QUERY="sum by (file, line) (rate(http_requests_total[5m]))"
 ```
 
 > use a persistent path for `DATABASE_URL` in production (not `/tmp`).
@@ -188,6 +194,7 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `CODECOV_URL` | ingest | Codecov base URL (optional) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional) |
 | `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |
+| `GITHUB_TOKEN` | ingest | GitHub token for API access (alternative to GitHub App; enables zero-config mode; optional) |
 
 ## Database & migrations
 
@@ -242,12 +249,13 @@ docker run -p 3000:3000 -p 3001:3001 \
 Runs both ingest and render in one container (`ingest & render & wait`). Splitting into separate containers + a persistent volume is on the roadmap. 
 ## Roadmap - what's next
 
-- integration/e2e tests for worker + webhook + SSE flow (currently zero)
+- multi-language support (Go/Python test discovery + coverage tools; Rust-only today)
 - AST symbol anchoring fallback for Go/Python (line translation beyond hunks; not implemented)
 - split ingest and render into separate containers
 - persistent DB volume (move off `/tmp`, fix world-writable)
 - broader language support beyond Go/Python
 - real diff alignment (Myers) to replace positional replacement heuristic
+- integration/e2e tests for worker + webhook + SSE flow (currently zero)
 
 ## Troubleshooting
 
