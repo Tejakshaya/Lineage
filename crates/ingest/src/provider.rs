@@ -81,16 +81,16 @@ pub fn parse_prometheus(json: &str) -> Vec<ProdHit> {
     out
 }
 
-pub async fn fetch_prometheus(base_url: &str, query: &str) -> Result<Vec<ProdHit>, String> {
+pub async fn fetch_prometheus(
+    client: &reqwest::Client,
+    base_url: &str,
+    query: &str,
+) -> Result<Vec<ProdHit>, String> {
     let url = format!(
         "{}/api/v1/query?query={}",
         base_url.trim_end_matches('/'),
         urlencoding::encode(query)
     );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
     let resp = client
         .get(&url)
         .send()
@@ -210,6 +210,7 @@ pub fn build_codecov_url(base_url: &str, owner: &str, repo: &str, sha: &str) -> 
 
 /// Fetch coverage from Codecov with optional auth token.
 pub async fn fetch_codecov(
+    client: &reqwest::Client,
     base_url: &str,
     owner: &str,
     repo: &str,
@@ -217,10 +218,6 @@ pub async fn fetch_codecov(
     token: Option<&str>,
 ) -> Result<Vec<CoverageEntry>, String> {
     let url = build_codecov_url(base_url, owner, repo, sha);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
     let mut req = client.get(&url);
     if let Some(t) = token {
         req = req.header("Authorization", format!("Bearer {}", t));
@@ -350,15 +347,17 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_prometheus_errors_on_http_failure() {
+        let client = reqwest::Client::new();
         let (base, _handle) = one_shot_server(500, r#"{"status":"error"}"#);
-        let err = fetch_prometheus(&base, "query").await.unwrap_err();
+        let err = fetch_prometheus(&client, &base, "query").await.unwrap_err();
         assert!(err.contains("HTTP 500"), "got {err}");
     }
 
     #[tokio::test]
     async fn fetch_codecov_errors_on_http_failure() {
+        let client = reqwest::Client::new();
         let (base, _handle) = one_shot_server(404, "not found");
-        let err = fetch_codecov(&base, "o", "r", "sha", None)
+        let err = fetch_codecov(&client, &base, "o", "r", "sha", None)
             .await
             .unwrap_err();
         assert!(err.contains("HTTP 404"), "got {err}");

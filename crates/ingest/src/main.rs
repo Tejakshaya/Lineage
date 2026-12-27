@@ -382,6 +382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let hunks = correlator::parse_diff(&diff);
                             let prod_hits = if config_for_worker.has_prometheus() {
                                 provider::fetch_prometheus(
+                                    config_for_worker.github_client.as_ref(),
                                     config_for_worker.prometheus_url.as_deref().unwrap_or(""),
                                     config_for_worker
                                         .prometheus_query
@@ -395,6 +396,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             };
                             let cov = if config_for_worker.has_codecov() {
                                 provider::fetch_codecov(
+                                    config_for_worker.github_client.as_ref(),
                                     config_for_worker.codecov_url.as_deref().unwrap_or(""),
                                     &owner,
                                     &repo_name,
