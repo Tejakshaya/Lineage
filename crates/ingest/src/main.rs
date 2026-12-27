@@ -153,6 +153,9 @@ pub async fn webhook(
     if mac.verify_slice(&sig_bytes).is_err() {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    if !config.has_github_credentials() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let parsed: Payload = serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let event_type = headers
         .get("x-github-event")
@@ -577,6 +580,23 @@ mod tests {
         headers.insert("x-hub-signature-256", sig.parse().unwrap());
         let result = webhook(State(config), headers, body.to_string()).await;
         assert_ne!(result, Err(StatusCode::UNAUTHORIZED));
+    }
+
+    #[tokio::test]
+    async fn webhook_missing_github_credentials_returns_503() {
+        let config = Config {
+            app_id: None,
+            private_key: None,
+            installation_id: None,
+            ..Config::for_test()
+        };
+        let body = r#"{"action":"completed","repository":{"full_name":"owner/repo"},"check_suite":{"head_sha":"abc123","pull_requests":[{"number":42}],"conclusion":"success"}}"#;
+        let sig = compute_signature("test-webhook-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        headers.insert("x-github-event", "check_suite".parse().unwrap());
+        let result = webhook(State(config), headers, body.to_string()).await;
+        assert_eq!(result, Err(StatusCode::SERVICE_UNAVAILABLE));
     }
 
     #[test]
