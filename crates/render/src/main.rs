@@ -21,7 +21,9 @@ struct Params {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
     let shared = Arc::new(Storage::new(&db).await?);
-    let app = Router::new().route("/events", get(handler)).with_state(shared.clone());
+    let app = Router::new()
+        .route("/events", get(handler))
+        .with_state(shared.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], 3001));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

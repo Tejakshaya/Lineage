@@ -167,8 +167,12 @@ pub fn correlate(
     let mut new_to_old: HashMap<&str, &str> = HashMap::new();
     for h in hunks {
         if !h.old_file.is_empty() {
-            old_to_new.entry(h.old_file.as_str()).or_insert(h.new_file.as_str());
-            new_to_old.entry(h.new_file.as_str()).or_insert(h.old_file.as_str());
+            old_to_new
+                .entry(h.old_file.as_str())
+                .or_insert(h.new_file.as_str());
+            new_to_old
+                .entry(h.new_file.as_str())
+                .or_insert(h.old_file.as_str());
         }
     }
 
@@ -180,10 +184,7 @@ pub fn correlate(
             .get(c.file.as_str())
             .copied()
             .unwrap_or(c.file.as_str());
-        let new_file = old_to_new
-            .get(base_file)
-            .copied()
-            .unwrap_or(base_file);
+        let new_file = old_to_new.get(base_file).copied().unwrap_or(base_file);
         // translate old line -> new line using hunks for that file
         if let Some(new_line) = translate_line(hunks, base_file, c.line) {
             cov_map
@@ -199,10 +200,7 @@ pub fn correlate(
             .get(p.file.as_str())
             .copied()
             .unwrap_or(p.file.as_str());
-        let new_file = old_to_new
-            .get(base_file)
-            .copied()
-            .unwrap_or(base_file);
+        let new_file = old_to_new.get(base_file).copied().unwrap_or(base_file);
         if let Some(new_line) = translate_line(hunks, base_file, p.line) {
             let key = (new_file.to_string(), new_line);
             let entry = prod_map.entry(key).or_insert_with(|| ProdHit {
@@ -232,7 +230,11 @@ pub fn correlate(
     let mut hunk_lines: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut pure_rename_files: BTreeSet<String> = BTreeSet::new();
     for h in hunks {
-        if h.old_count == 0 && h.new_count == 0 && !h.old_file.is_empty() && h.old_file != h.new_file {
+        if h.old_count == 0
+            && h.new_count == 0
+            && !h.old_file.is_empty()
+            && h.old_file != h.new_file
+        {
             pure_rename_files.insert(h.new_file.clone());
         }
         for l in h.new_start..(h.new_start + h.new_count) {

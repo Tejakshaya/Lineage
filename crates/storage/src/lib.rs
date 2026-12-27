@@ -68,13 +68,15 @@ impl Storage {
             .execute(&self.pool)
             .await?;
         for t in tests {
-            sqlx::query("INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)")
-                .bind(sha)
-                .bind(file)
-                .bind(line)
-                .bind(t)
-                .execute(&self.pool)
-                .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)",
+            )
+            .bind(sha)
+            .bind(file)
+            .bind(line)
+            .bind(t)
+            .execute(&self.pool)
+            .await?;
         }
 
         sqlx::query("DELETE FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?")
@@ -158,9 +160,7 @@ impl Storage {
                 .fetch_optional(&self.pool)
                 .await?;
         if let Some((prev_sha, prev_base)) = row {
-            let base_matches = base_sha.is_empty()
-                || prev_base.is_empty()
-                || prev_base == base_sha;
+            let base_matches = base_sha.is_empty() || prev_base.is_empty() || prev_base == base_sha;
             if prev_sha == sha && base_matches {
                 return Ok(false);
             }
@@ -242,9 +242,17 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
-            .await
-            .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string()],
+            &["/api".to_string()],
+            10.0,
+            0.01,
+        )
+        .await
+        .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].file, "a.rs");
@@ -259,22 +267,52 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
-            .await
-            .unwrap();
-        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
-            .await
-            .unwrap();
-        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 12.5, 0.02)
-            .await
-            .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string()],
+            &["/api".to_string()],
+            10.0,
+            0.01,
+        )
+        .await
+        .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string()],
+            &["/api".to_string()],
+            10.0,
+            0.01,
+        )
+        .await
+        .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t1".to_string()],
+            &["/api".to_string()],
+            12.5,
+            0.02,
+        )
+        .await
+        .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1, "duplicate rows for same (sha,file,line)");
         assert_eq!(rows[0].file, "a.rs");
         assert_eq!(rows[0].line, 5);
         // latest values win
-        assert!((rows[0].req_per_min - 12.5).abs() < 1e-9, "expected updated req_per_min");
-        assert!((rows[0].err_rate - 0.02).abs() < 1e-9, "expected updated err_rate");
+        assert!(
+            (rows[0].req_per_min - 12.5).abs() < 1e-9,
+            "expected updated req_per_min"
+        );
+        assert!(
+            (rows[0].err_rate - 0.02).abs() < 1e-9,
+            "expected updated err_rate"
+        );
     }
 
     #[tokio::test]
@@ -283,9 +321,39 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
         // Insert deliberately out of order; get_lines must return sorted by (file, line).
-        s.insert_line("abc", "b.rs", 20, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
-        s.insert_line("abc", "a.rs", 100, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
+        s.insert_line(
+            "abc",
+            "b.rs",
+            20,
+            &["t".to_string()],
+            &["/p".to_string()],
+            1.0,
+            0.0,
+        )
+        .await
+        .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            100,
+            &["t".to_string()],
+            &["/p".to_string()],
+            1.0,
+            0.0,
+        )
+        .await
+        .unwrap();
+        s.insert_line(
+            "abc",
+            "a.rs",
+            5,
+            &["t".to_string()],
+            &["/p".to_string()],
+            1.0,
+            0.0,
+        )
+        .await
+        .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         let keys: Vec<(&str, i64)> = rows.iter().map(|r| (r.file.as_str(), r.line)).collect();
         assert_eq!(

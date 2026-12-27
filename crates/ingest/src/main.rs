@@ -1,6 +1,7 @@
 mod config;
 mod github;
 mod provider;
+use crate::github::RateLimitTracker;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -9,7 +10,6 @@ use axum::{
     Router,
 };
 use config::Config;
-use crate::github::RateLimitTracker;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -176,14 +176,26 @@ async fn webhook(
     if pr_numbers.is_empty() {
         return Ok(StatusCode::OK);
     }
-    let storage = config.storage.as_ref().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let storage = config
+        .storage
+        .as_ref()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Resolve each PR's base SHA for debounce (force-push / base-drift) validation.
     let jwt = github::make_jwt(
         config.app_id.as_deref().unwrap_or(""),
-        config.private_key.as_ref().map(|s| s.expose()).unwrap_or(""),
-    ).ok();
-    let inst: u64 = config.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+        config
+            .private_key
+            .as_ref()
+            .map(|s| s.expose())
+            .unwrap_or(""),
+    )
+    .ok();
+    let inst: u64 = config
+        .installation_id
+        .as_deref()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let tok = match jwt.as_deref() {
         Some(j) => match github::installation_token(
             config.github_client.as_ref(),
@@ -221,18 +233,25 @@ async fn webhook(
             .unwrap_or_default(),
             None => String::new(),
         };
-        let should = storage.should_process(&key, &sha, &base_sha).await.unwrap_or(true);
+        let should = storage
+            .should_process(&key, &sha, &base_sha)
+            .await
+            .unwrap_or(true);
         if !should {
             continue;
         }
-        let _ = storage.enqueue_job(&key, &sha, &base_sha, &repo, pr_number as i64).await;
+        let _ = storage
+            .enqueue_job(&key, &sha, &base_sha, &repo, pr_number as i64)
+            .await;
     }
     Ok(StatusCode::OK)
 }
 
 async fn metrics(State(config): State<Config>) -> String {
     let mut out = String::new();
-    let Some(storage) = config.storage.as_ref() else { return out; };
+    let Some(storage) = config.storage.as_ref() else {
+        return out;
+    };
     for status in ["pending", "running", "completed", "dead_letter"] {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status=?")
             .bind(status)
@@ -270,10 +289,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let storage_opt = &config_for_worker.storage;
             if let Some(storage) = storage_opt.as_ref() {
                 let _ = sqlx::query("UPDATE jobs SET status='pending' WHERE status='running'")
-                    .execute(&storage.pool).await;
+                    .execute(&storage.pool)
+                    .await;
             }
             loop {
-                if shutdown_worker.load(Ordering::Relaxed) { break; }
+                if shutdown_worker.load(Ordering::Relaxed) {
+                    break;
+                }
                 let storage = match storage_opt.as_ref() {
                     Some(s) => s,
                     None => {

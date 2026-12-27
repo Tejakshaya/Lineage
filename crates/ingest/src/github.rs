@@ -257,7 +257,11 @@ pub async fn create_check_run_at(
         }
         let status = resp.status().as_u16();
         if status == 429 || status == 403 {
-            last_err = format!("create_check_run: HTTP {status} (attempt {}/{})", attempt + 1, 4);
+            last_err = format!(
+                "create_check_run: HTTP {status} (attempt {}/{})",
+                attempt + 1,
+                4
+            );
             tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
             continue;
         }
