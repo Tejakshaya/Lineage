@@ -54,10 +54,12 @@ impl RateLimitTracker {
 
     /// Sleep if we're at/below the safety threshold or within the reset window.
     pub fn throttle_if_needed(&self) {
-        let wait = self.seconds_until_reset();
-        if self.remaining.load(Ordering::Relaxed) <= RATE_LIMIT_SAFETY_REMAINING || wait > 0 {
-            let secs = wait.max(1);
-            std::thread::sleep(Duration::from_secs(secs));
+        let remaining = self.remaining.load(Ordering::Relaxed);
+        if remaining == 0 {
+            let wait = self.seconds_until_reset();
+            if wait > 0 {
+                std::thread::sleep(Duration::from_secs(wait.max(1)));
+            }
         }
     }
 }
