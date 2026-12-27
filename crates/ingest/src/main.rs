@@ -196,57 +196,14 @@ pub async fn webhook(
         .as_ref()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    // Resolve each PR's base SHA for debounce (force-push / base-drift) validation.
-    let jwt = github::make_jwt(
-        config.app_id.as_deref().unwrap_or(""),
-        config
-            .private_key
-            .as_ref()
-            .map(|s| s.expose())
-            .unwrap_or(""),
-    )
-    .ok();
-    let inst: u64 = config
-        .installation_id
-        .as_deref()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let tok = match jwt.as_deref() {
-        Some(j) => github::installation_token(
-            config.github_client.as_ref(),
-            config.rate_limit_tracker.as_ref(),
-            config.github_api_base_url.as_str(),
-            j,
-            inst,
-        )
-        .await
-        .ok(),
-        None => None,
-    };
-    let (owner, repo_name) = match split_repo(&repo) {
-        Some(p) => p,
-        None => return Err(StatusCode::BAD_REQUEST),
-    };
-
     for pr_number in pr_numbers {
         let key = format!("{}/{}", repo, pr_number);
         // Debounce force-pushes and base-SHA drift: skip only when this exact
         // (sha, base_sha) was already processed; otherwise (re)enqueue and
         // record/update the debounce row so stale SHA data is invalidated.
-        let base_sha = match tok.as_deref() {
-            Some(t) => github::fetch_pr_base_sha(
-                config.github_client.as_ref(),
-                config.rate_limit_tracker.as_ref(),
-                config.github_api_base_url.as_str(),
-                t,
-                &owner,
-                &repo_name,
-                pr_number,
-            )
-            .await
-            .unwrap_or_default(),
-            None => String::new(),
-        };
+        // base_sha is left empty here; the worker fetches it lazily via
+        // fetch_pr_base_sha so the webhook never blocks on GitHub API calls.
+        let base_sha = String::new();
         let should = storage
             .should_process(&key, &sha, &base_sha)
             .await
