@@ -162,24 +162,19 @@ impl Storage {
         sha: &str,
         base_sha: &str,
     ) -> Result<bool, sqlx::Error> {
-        let row: Option<(String, String)> =
-            sqlx::query_as("SELECT sha, base_sha FROM debounce WHERE pr_key = ?")
-                .bind(pr_key)
-                .fetch_optional(&self.pool)
-                .await?;
-        if let Some((prev_sha, prev_base)) = row {
-            let base_matches = base_sha.is_empty() || prev_base.is_empty() || prev_base == base_sha;
-            if prev_sha == sha && base_matches {
-                return Ok(false);
-            }
-        }
-        sqlx::query("INSERT INTO debounce (pr_key, sha, base_sha) VALUES (?, ?, ?) ON CONFLICT(pr_key) DO UPDATE SET sha = excluded.sha, base_sha = excluded.base_sha")
-            .bind(pr_key)
-            .bind(sha)
-            .bind(base_sha)
-            .execute(&self.pool)
-            .await?;
-        Ok(true)
+        let result = sqlx::query(
+            "INSERT INTO debounce (pr_key, sha, base_sha) VALUES (?, ?, ?)
+             ON CONFLICT(pr_key) DO UPDATE SET
+               sha = excluded.sha,
+               base_sha = excluded.base_sha
+             WHERE debounce.sha != excluded.sha OR debounce.base_sha != excluded.base_sha",
+        )
+        .bind(pr_key)
+        .bind(sha)
+        .bind(base_sha)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
     pub async fn get_check_run_id(
         &self,
