@@ -58,3 +58,10 @@ jobs:
         with:
           name: coverage-intersection
           path: ${{ runner.temp }}/coverage-intersection.json
+      - name: Post coverage to ingest service
+        if: ${{ env.INGEST_URL != '' }}
+        run: |
+          curl -sS -X POST "${INGEST_URL}/coverage?sha=${{ github.event.pull_request.head.sha }}" \
+            -H "Content-Type: application/json" \
+            -d @coverage.json \
+            || echo "Warning: failed to post coverage to ingest"

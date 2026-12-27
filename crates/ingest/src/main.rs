@@ -158,7 +158,51 @@ impl Drop for CancelOnDrop {
 }
 
 #[derive(Deserialize)]
+struct CoverageChanged {
+    file: String,
+    line: i64,
+    #[serde(default)]
+    tests: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CoveragePayload {
+    #[serde(default)]
+    changed: Vec<CoverageChanged>,
+}
+
+/// Accept per-test coverage JSON from the GitHub Action and store it in SQLite.
+/// Query param `sha` identifies the commit the coverage applies to.
+pub async fn coverage(
+    State(config): State<Config>,
+    Query(p): Query<CoverageQuery>,
+    body: String,
+) -> Result<StatusCode, StatusCode> {
+    let sha = p.sha.unwrap_or_default();
+    if sha.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let Some(storage) = config.storage.as_ref() else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let payload: CoveragePayload =
+        serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    for c in &payload.changed {
+        storage
+            .insert_line(&sha, &c.file, c.line, &c.tests, &[], 0.0, 0.0)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
 pub struct EventParams {
+    sha: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CoverageQuery {
     sha: Option<String>,
 }
 
@@ -295,6 +339,7 @@ pub fn build_router(config: Config) -> Router {
         .route("/events", get(events))
         .route("/health", get(|| async { "ok" }))
         .route("/metrics", get(metrics))
+        .route("/coverage", post(coverage))
         .with_state(config)
 }
 
@@ -312,6 +357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/events", get(events))
         .route("/health", get(|| async { "ok" }))
         .route("/metrics", get(metrics))
+        .route("/coverage", post(coverage))
         .with_state(config);
     let shutdown = Arc::new(AtomicBool::new(false));
     for _ in 0..4 {
