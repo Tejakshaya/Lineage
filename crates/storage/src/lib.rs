@@ -47,6 +47,7 @@ impl Storage {
         req_per_min: f64,
         err_rate: f64,
     ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO lines (sha, file, line, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(sha, file, line) DO UPDATE SET
@@ -58,14 +59,14 @@ impl Storage {
         .bind(line)
         .bind(req_per_min)
         .bind(err_rate)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query("DELETE FROM line_tests WHERE sha = ? AND file = ? AND line = ?")
             .bind(sha)
             .bind(file)
             .bind(line)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         for t in tests {
             sqlx::query(
@@ -74,8 +75,8 @@ impl Storage {
             .bind(sha)
             .bind(file)
             .bind(line)
-            .bind(t)
-            .execute(&self.pool)
+                .bind(t)
+                .execute(&mut *tx)
             .await?;
         }
 
@@ -83,7 +84,7 @@ impl Storage {
             .bind(sha)
             .bind(file)
             .bind(line)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         for e in endpoints {
             sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
@@ -91,10 +92,11 @@ impl Storage {
                 .bind(file)
                 .bind(line)
                 .bind(e)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
         }
 
+        tx.commit().await?;
         self.cache.invalidate(sha);
         Ok(())
     }

@@ -400,7 +400,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             };
                             let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                             for a in &annotated {
-                                let _ = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests, &a.endpoints, a.req_per_min, a.err_rate).await;
+                                if let Err(e) = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests, &a.endpoints, a.req_per_min, a.err_rate).await {
+                                    tracing::error!("insert_line failed: {e}");
+                                }
                             }
                             let summary = format!("{} hunks annotated", hunks.len());
                             let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();
