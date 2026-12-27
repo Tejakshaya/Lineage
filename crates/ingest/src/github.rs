@@ -96,7 +96,8 @@ pub fn make_jwt(app_id: &str, pem: &str) -> Result<String, jsonwebtoken::errors:
         .unwrap_or(0);
     let claims = Claims {
         iat: now,
-        exp: now + 600,
+        exp: now + 480, // 8 minutes; GitHub hard limit is iat→exp ≤ 600s,
+        // leave margin for clock skew and network delay.
         iss: app_id.to_string(),
     };
     let key = EncodingKey::from_rsa_pem(pem.as_bytes())?;
@@ -284,7 +285,7 @@ pub async fn update_check_run(
     run_id: i64,
     summary: &str,
     annotations: &[(&str, i64, &str)],
-) -> Result<(), reqwest::Error> {
+) -> Result<(), String> {
     tracker.throttle_if_needed().await;
     let url = format!("{api_base}/repos/{owner}/{repo}/check-runs/{run_id}");
     let ann: Vec<_> = annotations
@@ -298,17 +299,36 @@ pub async fn update_check_run(
     let body = serde_json::json!({
         "output": { "title": "Lineage", "summary": summary, "annotations": ann }
     });
-    let resp = client
-        .patch(&url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .json(&body)
-        .send()
-        .await?;
-    let (remaining, reset) = rate_limit_headers(&resp);
-    tracker.observe(remaining, reset);
-    resp.error_for_status()?;
-    Ok(())
+    let mut last_err = String::from("update_check_run failed after 4 attempts");
+    for attempt in 0..4u32 {
+        tracker.throttle_if_needed().await;
+        let resp = client
+            .patch(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("update_check_run: request failed: {e}"))?;
+        let (remaining, reset) = rate_limit_headers(&resp);
+        tracker.observe(remaining, reset);
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let status = resp.status().as_u16();
+        if status == 429 || status == 403 {
+            last_err = format!(
+                "update_check_run: HTTP {status} (attempt {}/{})",
+                attempt + 1,
+                4
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
+            continue;
+        }
+        let detail = resp.text().await.unwrap_or_default();
+        return Err(format!("update_check_run: HTTP {status}: {detail}"));
+    }
+    Err(last_err)
 }
 
 #[cfg(test)]
