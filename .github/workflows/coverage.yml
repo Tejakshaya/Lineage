@@ -1,4 +1,4 @@
-name: Per-test coverage vs diff (scaffold)
+name: Per-test coverage vs diff
 on:
   workflow_dispatch:
     inputs:
@@ -8,15 +8,10 @@ on:
       head:
         description: Head SHA of the PR diff range
         required: true
-  # NOTE: enable `pull_request:` only after the steps below are validated
-  # via a manual dispatch / test PR.
-  # pull_request:
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
-    env:
-      DATABASE_URL: sqlite:///tmp/lineage_cov.db?mode=rwc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,27 +21,27 @@ jobs:
         with:
           components: llvm-tools-preview
       - name: Build instrumented tests
-        run: |
-          export RUSTFLAGS="-Cinstrument-coverage"
-          export CARGO_INCREMENTAL=0
-          cargo test --no-run --message-format=json > build.json 2>build.err || { cat build.err; exit 1; }
+        env:
+          RUSTFLAGS: -Cinstrument-coverage
+          CARGO_INCREMENTAL: 0
+        run: cargo test --no-run --message-format=json > build.json
       - name: Resolve test binaries and llvm tools
         id: resolve
         run: |
-          BINARIES=$(jq -r 'select(.executable) | .executable' build.json | sort -u)
-          echo "BINARIES<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$BINARIES" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          BINARIES=$(jq -r 'select(.executable) | .executable' build.json | sort -u | tr '\n' ' ')
+          echo "binaries=$BINARIES" >> "$GITHUB_OUTPUT"
           LLVM_BIN="$(dirname "$(command -v llvm-cov || true)")"
           if [ -z "$LLVM_BIN" ]; then
-            LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+            HOST=$(rustc -vV | sed -n 's/^host: //p')
+            LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$HOST/bin"
           fi
           echo "llvm-bin=$LLVM_BIN" >> "$GITHUB_OUTPUT"
       - name: Extract per-test coverage
+        env:
+          LLVM_BIN: ${{ steps.resolve.outputs.llvm-bin }}
         run: |
-          LLVM_BIN="${{ steps.resolve.outputs.llvm-bin }}"
           i=0
-          for bin in ${{ steps.resolve.outputs.BINARIES }}; do
+          for bin in ${{ steps.resolve.outputs.binaries }}; do
             i=$((i+1))
             echo "extracting: $bin"
             node .github/actions/coverage/extract.js "$bin" "$LLVM_BIN" "${{ github.workspace }}" "percrate_$i.json" ".*"
