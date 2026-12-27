@@ -1,0 +1,96 @@
+name: Per-test coverage vs diff
+description: |
+  Intersect per-test `cargo llvm-cov --per-test` coverage with a PR diff and
+  surface which changed lines are covered by which tests (and which aren't).
+  Emits GitHub check-run annotations (::notice/::warning) for changed lines and
+  writes an intersection JSON to an output.
+
+  NOTE (scaffold): the `cargo llvm-cov --per-test` invocation/format and the
+  Check Run posting below have NOT been validated against GitHub Actions here.
+  Run a manual dispatch / test PR to confirm before enabling `pull_request`.
+
+inputs:
+  coverage-file:
+    description: Normalized per-test coverage JSON {test:[{file,line}]} produced from `cargo llvm-cov --per-test`.
+    required: true
+  diff-base:
+    description: Base SHA of the diff range.
+    required: true
+  diff-head:
+    description: Head SHA of the diff range.
+    required: true
+  check-run-name:
+    description: Name of the check run to create/update (optional).
+    required: false
+    default: Lineage coverage
+  repo-token:
+    description: GitHub token for creating/updating the check run.
+    required: false
+    default: ${{ github.token }}
+  out-file:
+    description: Path to write the intersection JSON.
+    required: false
+    default: ${{ runner.temp }}/coverage-intersection.json
+outputs:
+  intersection-file:
+    description: Path to the written intersection JSON.
+    value: ${{ steps.intersect.outputs.out-file }}
+runs:
+  using: composite
+  steps:
+    - name: Intersect per-test coverage with the PR diff
+      id: intersect
+      shell: bash
+      run: |
+        node "${{ github.action_path }}/coverage.js" \
+          --coverage "${{ inputs.coverage-file }}" \
+          --base "${{ inputs.diff-base }}" \
+          --head "${{ inputs.diff-head }}" \
+          --out "${{ inputs.out-file }}" \
+          --annotations
+        echo "out-file=${{ inputs.out-file }}" >> "$GITHUB_OUTPUT"
+
+    - name: Create/update check run
+      if: inputs.repo-token != ''
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ inputs.repo-token }}
+        script: |
+          const fs = require("fs");
+          const out = JSON.parse(fs.readFileSync("${{ inputs.out-file }}", "utf8"));
+          const { data: runs } = await github.rest.checks.listForRef({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            ref: "${{ inputs.diff-head }}",
+            check_name: "${{ inputs.check-run-name }}",
+          });
+          const conclusion = out.summary.changedLines === 0 ? "neutral" : "success";
+          const title = `Coverage: ${out.summary.coveredLines}/${out.summary.changedLines} changed lines tested`;
+          const body = `### Per-test coverage vs diff
+
+\`\`\`json
+${JSON.stringify(out.summary, null, 2)}
+\`\`\`
+
+${out.uncovered.length ? "Uncovered changed lines:\n" + out.uncovered.map((l)=>`- \`${l.file}:${l.line}\``).join("\n") : "All changed lines are covered by at least one test."}
+`;
+          if (runs.total_count === 0) {
+            await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: "${{ inputs.check-run-name }}",
+              head_sha: "${{ inputs.diff-head }}",
+              conclusion,
+              title,
+              body,
+            });
+          } else {
+            await github.rest.checks.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              check_run_id: runs.check_runs[0].id,
+              conclusion,
+              title,
+              body,
+            });
+          }

@@ -1,0 +1,50 @@
+name: Per-test coverage vs diff (scaffold)
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base SHA of the PR diff range (e.g. ${{ github.event.pull_request.base.sha }})
+        required: true
+      head:
+        description: Head SHA of the PR diff range (e.g. ${{ github.event.pull_request.head.sha }})
+        required: true
+  # NOTE: enable `pull_request:` once the cargo-llvm-cov --per-test command and
+  # normalized export below have been validated against a real run.
+  # pull_request:
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.head }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov
+      # NOTE: the exact `cargo llvm-cov --per-test` invocation and the shape of
+      # its JSON export have NOT been validated here. Confirm in CI before
+      # enabling pull_request. The step below is a placeholder that must produce
+      # normalized JSON: { "test name": [ { "file": "...", "line": N }, ... ] }.
+      - name: Produce per-test coverage (placeholder - confirm format in CI)
+        id: cov
+        run: |
+          # cargo llvm-cov --per-test <test-filter>  # <- confirm exact command
+          # normalize export to {test:[{file,line}]} and write coverage.json
+          echo "coverage-file=coverage.json" >> "$GITHUB_OUTPUT"
+          echo '{}' > coverage.json
+      - name: Intersect coverage with diff and post check run
+        uses: ./.github/actions/coverage
+        with:
+          coverage-file: ${{ steps.cov.outputs.coverage-file }}
+          diff-base: ${{ github.event.inputs.base }}
+          diff-head: ${{ github.event.inputs.head }}
+          check-run-name: Lineage coverage
+          repo-token: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-intersection
+          path: ${{ runner.temp }}/coverage-intersection.json
