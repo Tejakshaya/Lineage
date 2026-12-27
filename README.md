@@ -187,7 +187,7 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional) |
 | `CODECOV_URL` | ingest | Codecov base URL (optional) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional) |
-| `RUST_LOG` | ingest | tracing filter (e.g. `info,lineage=debug`) |
+| `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |
 
 ## Database & migrations
 
@@ -227,7 +227,7 @@ CI pipeline (all must pass):
 2. `cargo clippy --workspace -- -D warnings`
 3. `cargo build --workspace`
 4. `cargo test --workspace`
-5. per-test coverage vs diff (`.github/workflows/coverage.yml`, `workflow_dispatch`) — intersects `llvm-cov` per-test coverage with the PR diff and posts a Check Run with uncovered changed lines
+5. per-test coverage vs diff (`.github/workflows/coverage.yml`, triggers on PR to `master`) — intersects `llvm-cov` per-test coverage with the PR diff and posts a Check Run with uncovered changed lines. When `INGEST_URL` is set, the Action also POSTs the coverage JSON to the ingest service (`POST /coverage?sha=<sha>`) which stores per-test coverage in SQLite and surfaces it via SSE/Check Run annotations
 
 ## Docker
 
