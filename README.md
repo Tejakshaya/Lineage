@@ -24,7 +24,7 @@
 
 ## What it is
 
-Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** and **production telemetry** and renders an annotated view of every changed line:
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** and **production telemetry** and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
 - which production endpoints hit it
@@ -187,7 +187,7 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional) |
 | `CODECOV_URL` | ingest | Codecov base URL (optional) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional) |
-| `RUST_LOG` | both | tracing filter (e.g. `info,lineage=debug`) |
+| `RUST_LOG` | ingest | tracing filter (e.g. `info,lineage=debug`) |
 
 ## Database & migrations
 
@@ -234,7 +234,7 @@ CI pipeline (all must pass):
 docker build -t lineage .
 docker run -p 3000:3000 -p 3001:3001 \
   -e DATABASE_URL="sqlite:///data/lineage.db?mode=rwc" \
-  -e WEBHOOK_SECRET=... -e SSE_TOKEN=... -e APP_ID=... -e PRIVATE_KEY=... \
+  -e WEBHOOK_SECRET=... -e SSE_TOKEN=... -e APP_ID=... -e INSTALLATION_ID=... -e PRIVATE_KEY=... \
   -v lineage-data:/data lineage
 ```
 
