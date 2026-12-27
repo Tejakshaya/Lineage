@@ -199,7 +199,8 @@ impl Storage {
     pub async fn claim_check_run(&self, name: &str, sha: &str) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             "INSERT INTO check_runs (name, sha, run_id) VALUES (?, ?, 0)
-             ON CONFLICT(name, sha) DO NOTHING",
+             ON CONFLICT(name, sha) DO UPDATE SET run_id = 0
+             WHERE check_runs.run_id = 0",
         )
         .bind(name)
         .bind(sha)
@@ -450,5 +451,27 @@ mod tests {
             s.get_check_run_id("Lineage", "abc").await.unwrap(),
             Some(42)
         );
+    }
+
+    #[tokio::test]
+    async fn check_run_reclaim_after_failed_create() {
+        // A failed create_check_run leaves run_id=0; a retry must be able to
+        // reclaim the claim instead of permanently losing the check run.
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+
+        assert!(s.claim_check_run("Lineage", "abc").await.unwrap());
+        // Simulate create_check_run failing: run_id stays 0.
+        assert_eq!(s.get_check_run_id("Lineage", "abc").await.unwrap(), None);
+        // Retry: reclaim the run_id=0 claim.
+        assert!(s.claim_check_run("Lineage", "abc").await.unwrap());
+        s.save_check_run_id("Lineage", "abc", 42).await.unwrap();
+        assert_eq!(
+            s.get_check_run_id("Lineage", "abc").await.unwrap(),
+            Some(42)
+        );
+        // Now a real run_id exists: further claims are refused.
+        assert!(!s.claim_check_run("Lineage", "abc").await.unwrap());
     }
 }
