@@ -269,7 +269,9 @@ async fn metrics(State(config): State<Config>) -> String {
 #[tokio::main]
 #[allow(clippy::collapsible_match)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
     let mut config = Config::from_env();
     let shared = Arc::new(storage::Storage::new(&config.database_url).await?);
     let client = Arc::new(reqwest::Client::new());

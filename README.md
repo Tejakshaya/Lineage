@@ -82,6 +82,8 @@ Lineage/
 
 ## Preview
 
+Illustrative output (the actual payload is SSE JSON plus a GitHub Check Run with annotations):
+
 ```
 @@ -42,6 +42,8 @@ fn handle_request(...) {
  42  ctx  fn handle_request(...) {                    [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
@@ -89,6 +91,8 @@ Lineage/
  44 +new  if !validated { return Err(...); }          [tests: 1] [endpoints: GET /api/users]  842 req/min  0.1% err
  45  ctx  process(validated)                          [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
 ```
+
+Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream.
 
 ## Quickstart (local)
 
@@ -127,6 +131,7 @@ export DATABASE_URL="sqlite:///tmp/lineage.db?mode=rwc"
 export WEBHOOK_SECRET="your-webhook-hmac-secret"   # unset → webhook returns 401
 export SSE_TOKEN="your-sse-token"                  # unset → SSE auth skipped
 export APP_ID="123456"
+export INSTALLATION_ID="123456789"
 export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
 ```
 
@@ -155,7 +160,7 @@ In your GitHub App settings, point the webhook URL at:
 http://<host>:3000/webhook
 ```
 
-with content type `application/json` and the `WEBHOOK_SECRET` as the secret. Subscribe to `pull_request` events.
+with content type `application/json` and the `WEBHOOK_SECRET` as the secret. Subscribe to `check_suite` events (completed, conclusion=success). Lineage only fires when CI produces a successful check suite. The GitHub App must be installed on the target repo.
 
 ### 7. Smoke test
 
@@ -177,6 +182,11 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `SSE_TOKEN` | both | SSE auth token (unset → auth skipped) |
 | `PRIVATE_KEY` | ingest | GitHub App private key (stored as zero-on-drop `SecretString`) |
 | `APP_ID` | ingest | GitHub App id |
+| `INSTALLATION_ID` | ingest | Installation id of the App on the target repo (required, otherwise jobs silently no-op) |
+| `PROMETHEUS_URL` | ingest | Prometheus base URL (optional) |
+| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional) |
+| `CODECOV_URL` | ingest | Codecov base URL (optional) |
+| `CODECOV_TOKEN` | ingest | Codecov API token (optional) |
 | `RUST_LOG` | both | tracing filter (e.g. `info,lineage=debug`) |
 
 ## Database & migrations
@@ -185,7 +195,7 @@ Migrations live in `crates/storage/migrations/` and they run automatically on `S
 
 | Migration | Purpose |
 |---|---|
-| `0001_init.sql` | `lines`, `check_runs`, `debounce`, `jobs` (base_sha included) |
+| `0001_init.sql` | `lines`, `check_runs`, `debounce`, `jobs` |
 | `0002_add_jobs_base_sha.sql` | adds `base_sha` to `jobs` |
 | `0003_unique_lines.sql` | dedup + unique index on `lines(sha, file, line)` |
 | `0004_drop_commits.sql` | removes unused `commits` table |
