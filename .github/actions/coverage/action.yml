@@ -25,8 +25,7 @@ inputs:
     default: Lineage coverage
   repo-token:
     description: GitHub token for creating/updating the check run.
-    required: false
-    default: ${{ github.token }}
+    required: true
   out-file:
     description: Path to write the intersection JSON.
     required: false
