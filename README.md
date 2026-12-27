@@ -227,6 +227,7 @@ CI pipeline (all must pass):
 2. `cargo clippy --workspace -- -D warnings`
 3. `cargo build --workspace`
 4. `cargo test --workspace`
+5. per-test coverage vs diff (`.github/workflows/coverage.yml`, `workflow_dispatch`) — intersects `llvm-cov` per-test coverage with the PR diff and posts a Check Run with uncovered changed lines
 
 ## Docker
 
