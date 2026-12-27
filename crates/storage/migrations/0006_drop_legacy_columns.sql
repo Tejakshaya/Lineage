@@ -1,0 +1,2 @@
+ALTER TABLE lines DROP COLUMN tests;
+ALTER TABLE lines DROP COLUMN endpoints;

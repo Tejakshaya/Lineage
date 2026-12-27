@@ -96,7 +96,7 @@ async fn events(
             let rows = storage.get_lines(&sha).await.unwrap_or_default();
             if rows.len() != last_count {
                 for r in &rows {
-                    let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+                    let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
                     yield Ok(Event::default().data(json.to_string()));
                 }
                 last_count = rows.len();
@@ -372,7 +372,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             };
                             let annotated = correlator::correlate(&hunks, &cov, &prod_hits);
                             for a in &annotated {
-                                let _ = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests.join(","), &a.endpoints.join(","), a.req_per_min, a.err_rate).await;
+                                let _ = storage.insert_line(&sha, &a.file, a.line as i64, &a.tests, &a.endpoints, a.req_per_min, a.err_rate).await;
                             }
                             let summary = format!("{} hunks annotated", hunks.len());
                             let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();

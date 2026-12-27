@@ -54,7 +54,7 @@ async fn handler(
             let rows = storage.get_lines(&sha).await.unwrap_or_default();
             if rows.len() != last_count {
                 for r in &rows {
-                    let json = serde_json::json!({"file": r.0, "line": r.1, "tests": r.2, "endpoints": r.3, "req_per_min": r.4, "err_rate": r.5});
+                    let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
                     yield Ok(Event::default().data(json.to_string()));
                 }
                 last_count = rows.len();

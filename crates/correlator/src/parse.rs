@@ -200,6 +200,20 @@ fn split_diff_git_paths(rest: &str) -> Option<(String, String)> {
         tokens.push((current, quoted));
     }
 
+    // Rejoin unquoted paths that contain spaces: git normally quotes them, but
+    // if an unquoted path slipped through, merge extra tokens at the `b/` boundary.
+    if tokens.len() > 2 && tokens.iter().all(|t| !t.1) {
+        if let Some(i) = tokens.iter().skip(1).position(|t| t.0.starts_with("b/")) {
+            let i = i + 1;
+            let first = tokens[..i].iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ");
+            let second = tokens[i..].iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ");
+            // strip prefixes and return
+            let old = first.strip_prefix("a/").unwrap_or(&first).to_string();
+            let new = second.strip_prefix("b/").unwrap_or(&second).to_string();
+            return Some((old, new));
+        }
+    }
+
     let (old_raw, old_q) = tokens.first()?;
     let (new_raw, new_q) = tokens.get(1)?;
     let old = if *old_q {

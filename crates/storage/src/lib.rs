@@ -6,6 +6,16 @@ pub struct Storage {
     pub cache: Cache<String, String>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct LineRecord {
+    pub file: String,
+    pub line: i64,
+    pub tests: Vec<String>,
+    pub endpoints: Vec<String>,
+    pub req_per_min: f64,
+    pub err_rate: f64,
+}
+
 impl Storage {
     #[tracing::instrument(skip(db_url))]
     pub async fn new(db_url: &str) -> Result<Self, sqlx::Error> {
@@ -32,58 +42,107 @@ impl Storage {
         sha: &str,
         file: &str,
         line: i64,
-        tests: &str,
-        endpoints: &str,
+        tests: &[String],
+        endpoints: &[String],
         req_per_min: f64,
         err_rate: f64,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO lines (sha, file, line, tests, endpoints, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO lines (sha, file, line, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(sha, file, line) DO UPDATE SET
-               tests = excluded.tests,
-               endpoints = excluded.endpoints,
                req_per_min = excluded.req_per_min,
                err_rate = excluded.err_rate",
         )
         .bind(sha)
         .bind(file)
         .bind(line)
-        .bind(tests)
-        .bind(endpoints)
         .bind(req_per_min)
         .bind(err_rate)
         .execute(&self.pool)
         .await?;
+
+        sqlx::query("DELETE FROM line_tests WHERE sha = ? AND file = ? AND line = ?")
+            .bind(sha)
+            .bind(file)
+            .bind(line)
+            .execute(&self.pool)
+            .await?;
+        for t in tests {
+            sqlx::query("INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)")
+                .bind(sha)
+                .bind(file)
+                .bind(line)
+                .bind(t)
+                .execute(&self.pool)
+                .await?;
+        }
+
+        sqlx::query("DELETE FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?")
+            .bind(sha)
+            .bind(file)
+            .bind(line)
+            .execute(&self.pool)
+            .await?;
+        for e in endpoints {
+            sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
+                .bind(sha)
+                .bind(file)
+                .bind(line)
+                .bind(e)
+                .execute(&self.pool)
+                .await?;
+        }
+
         self.cache.invalidate(sha);
         Ok(())
     }
 
     #[tracing::instrument(skip(self))]
-    #[allow(clippy::type_complexity)]
-    pub async fn get_lines(
-        &self,
-        sha: &str,
-    ) -> Result<Vec<(String, i64, String, String, f64, f64)>, sqlx::Error> {
-        // moka cache: keyed by sha, value is the JSON-serialized row set.
-        // Invalidated on every insert_line, so cached data is always fresh.
+    pub async fn get_lines(&self, sha: &str) -> Result<Vec<LineRecord>, sqlx::Error> {
         if let Some(cached) = self.cache.get(sha) {
-            if let Ok(rows) = serde_json::from_str::<Vec<(String, i64, String, String, f64, f64)>>(
-                &cached,
-            ) {
+            if let Ok(rows) = serde_json::from_str::<Vec<LineRecord>>(&cached) {
                 return Ok(rows);
             }
         }
-        let rows = sqlx::query_as::<_, (String, i64, String, String, f64, f64)>(
-            "SELECT file, line, tests, endpoints, req_per_min, err_rate FROM lines WHERE sha = ? ORDER BY file, line",
+        let rows = sqlx::query_as::<_, (String, i64, f64, f64)>(
+            "SELECT file, line, req_per_min, err_rate FROM lines WHERE sha = ? ORDER BY file, line",
         )
         .bind(sha)
         .fetch_all(&self.pool)
         .await?;
+
+        let mut out = Vec::new();
+        for (file, line, req_per_min, err_rate) in rows {
+            let tests: Vec<String> = sqlx::query_scalar(
+                "SELECT test_name FROM line_tests WHERE sha = ? AND file = ? AND line = ?",
+            )
+            .bind(sha)
+            .bind(&file)
+            .bind(line)
+            .fetch_all(&self.pool)
+            .await?;
+            let endpoints: Vec<String> = sqlx::query_scalar(
+                "SELECT endpoint FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?",
+            )
+            .bind(sha)
+            .bind(&file)
+            .bind(line)
+            .fetch_all(&self.pool)
+            .await?;
+            out.push(LineRecord {
+                file,
+                line,
+                tests,
+                endpoints,
+                req_per_min,
+                err_rate,
+            });
+        }
         let _ = self.cache.insert(
             sha.to_string(),
-            serde_json::to_string(&rows).unwrap_or_default(),
+            serde_json::to_string(&out).unwrap_or_default(),
         );
-        Ok(rows)
+        Ok(out)
     }
 
     #[tracing::instrument(skip(self))]
@@ -183,14 +242,14 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
             .await
             .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "a.rs");
-        assert_eq!(rows[0].1, 5);
-        assert!((rows[0].4 - 10.0).abs() < 1e-9);
+        assert_eq!(rows[0].file, "a.rs");
+        assert_eq!(rows[0].line, 5);
+        assert!((rows[0].req_per_min - 10.0).abs() < 1e-9);
     }
 
     #[tokio::test]
@@ -200,22 +259,22 @@ mod tests {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
             .await
             .unwrap();
-        s.insert_line("abc", "a.rs", 5, "t1", "/api", 10.0, 0.01)
+        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 10.0, 0.01)
             .await
             .unwrap();
-        s.insert_line("abc", "a.rs", 5, "t1", "/api", 12.5, 0.02)
+        s.insert_line("abc", "a.rs", 5, &["t1".to_string()], &["/api".to_string()], 12.5, 0.02)
             .await
             .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1, "duplicate rows for same (sha,file,line)");
-        assert_eq!(rows[0].0, "a.rs");
-        assert_eq!(rows[0].1, 5);
+        assert_eq!(rows[0].file, "a.rs");
+        assert_eq!(rows[0].line, 5);
         // latest values win
-        assert!((rows[0].4 - 12.5).abs() < 1e-9, "expected updated req_per_min");
-        assert!((rows[0].5 - 0.02).abs() < 1e-9, "expected updated err_rate");
+        assert!((rows[0].req_per_min - 12.5).abs() < 1e-9, "expected updated req_per_min");
+        assert!((rows[0].err_rate - 0.02).abs() < 1e-9, "expected updated err_rate");
     }
 
     #[tokio::test]
@@ -224,11 +283,11 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
         // Insert deliberately out of order; get_lines must return sorted by (file, line).
-        s.insert_line("abc", "b.rs", 20, "t", "/p", 1.0, 0.0).await.unwrap();
-        s.insert_line("abc", "a.rs", 100, "t", "/p", 1.0, 0.0).await.unwrap();
-        s.insert_line("abc", "a.rs", 5, "t", "/p", 1.0, 0.0).await.unwrap();
+        s.insert_line("abc", "b.rs", 20, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
+        s.insert_line("abc", "a.rs", 100, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
+        s.insert_line("abc", "a.rs", 5, &["t".to_string()], &["/p".to_string()], 1.0, 0.0).await.unwrap();
         let rows = s.get_lines("abc").await.unwrap();
-        let keys: Vec<(&str, i64)> = rows.iter().map(|r| (r.0.as_str(), r.1)).collect();
+        let keys: Vec<(&str, i64)> = rows.iter().map(|r| (r.file.as_str(), r.line)).collect();
         assert_eq!(
             keys,
             vec![("a.rs", 5), ("a.rs", 100), ("b.rs", 20)],

@@ -101,20 +101,22 @@ pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option
     if file.is_empty() {
         return None;
     }
+    let mut relevant: Vec<&DiffHunk> = hunks
+        .iter()
+        .filter(|h| !h.old_file.is_empty() && h.old_file == file)
+        .collect();
+    relevant.sort_by_key(|h| h.old_start);
+
     let mut offset: i64 = 0;
-    for h in hunks {
+    for h in relevant {
         if h.old_count == 0 && h.new_count == 0 && h.old_file != h.new_file {
-            // synthetic hunk for a pure rename: content is unchanged, so lines map by identity
-            if h.old_file == file {
-                return Some(old_line);
+            // synthetic hunk for a pure rename: content is unchanged, so lines map
+            // by identity but still respect accumulated offset from prior hunks.
+            let new = old_line as i64 + offset;
+            if new < 0 {
+                return None;
             }
-            continue;
-        }
-        if h.old_file.is_empty() {
-            continue;
-        }
-        if h.old_file != file {
-            continue;
+            return Some(new as usize);
         }
         if h.old_count == 0 {
             // insertion-only hunk: old_line == old_start is the line right
@@ -162,21 +164,28 @@ pub fn correlate(
     }
     // Map base paths to head paths so coverage/prod keys match output lines.
     let mut old_to_new: HashMap<&str, &str> = HashMap::new();
+    let mut new_to_old: HashMap<&str, &str> = HashMap::new();
     for h in hunks {
         if !h.old_file.is_empty() {
-            old_to_new.insert(h.old_file.as_str(), h.new_file.as_str());
+            old_to_new.entry(h.old_file.as_str()).or_insert(h.new_file.as_str());
+            new_to_old.entry(h.new_file.as_str()).or_insert(h.old_file.as_str());
         }
     }
 
     // index coverage/prod by (file, new_line) after translation
     let mut cov_map: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
     for c in coverage {
-        let new_file = old_to_new
+        // If a provider reports against head/new paths, map back to base path.
+        let base_file = new_to_old
             .get(c.file.as_str())
             .copied()
             .unwrap_or(c.file.as_str());
+        let new_file = old_to_new
+            .get(base_file)
+            .copied()
+            .unwrap_or(base_file);
         // translate old line -> new line using hunks for that file
-        if let Some(new_line) = translate_line(hunks, &c.file, c.line) {
+        if let Some(new_line) = translate_line(hunks, base_file, c.line) {
             cov_map
                 .entry((new_file.to_string(), new_line))
                 .or_default()
@@ -186,11 +195,15 @@ pub fn correlate(
     // aggregate prod hits per (file,new_line): merge endpoints, sum req, max err
     let mut prod_map: BTreeMap<(String, usize), ProdHit> = BTreeMap::new();
     for p in prod {
-        let new_file = old_to_new
+        let base_file = new_to_old
             .get(p.file.as_str())
             .copied()
             .unwrap_or(p.file.as_str());
-        if let Some(new_line) = translate_line(hunks, &p.file, p.line) {
+        let new_file = old_to_new
+            .get(base_file)
+            .copied()
+            .unwrap_or(base_file);
+        if let Some(new_line) = translate_line(hunks, base_file, p.line) {
             let key = (new_file.to_string(), new_line);
             let entry = prod_map.entry(key).or_insert_with(|| ProdHit {
                 file: new_file.to_string(),
