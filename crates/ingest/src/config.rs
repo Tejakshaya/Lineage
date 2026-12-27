@@ -43,6 +43,7 @@ pub struct Config {
     pub prometheus_query: Option<String>,
     pub codecov_url: Option<String>,
     pub codecov_token: Option<String>,
+    pub github_token: Option<String>,
     pub github_client: Arc<reqwest::Client>,
     pub github_api_base_url: String,
     pub rate_limit_tracker: Arc<RateLimitTracker>,
@@ -93,6 +94,7 @@ impl Config {
                 .map(SecretString::new)
                 .map(Arc::new),
             installation_id: std::env::var("INSTALLATION_ID").ok(),
+            github_token: std::env::var("GITHUB_TOKEN").ok(),
             prometheus_url: std::env::var("PROMETHEUS_URL").ok(),
             prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
@@ -113,6 +115,7 @@ impl Config {
             app_id: Some("test-app-id".into()),
             private_key: Some(Arc::new(SecretString::new("test-private-key"))),
             installation_id: Some("123".into()),
+            github_token: Some("test-github-token".into()),
             prometheus_url: Some("http://test-prometheus".into()),
             prometheus_query: Some("rate(http_requests_total[5m])".into()),
             codecov_url: Some("http://test-codecov".into()),
@@ -125,7 +128,8 @@ impl Config {
     }
 
     pub fn has_github_credentials(&self) -> bool {
-        self.app_id.is_some() && self.private_key.is_some() && self.installation_id.is_some()
+        self.github_token.is_some()
+            || (self.app_id.is_some() && self.private_key.is_some() && self.installation_id.is_some())
     }
 
     pub fn has_prometheus(&self) -> bool {
@@ -162,6 +166,7 @@ mod tests {
             "PROMETHEUS_QUERY",
             "CODECOV_URL",
             "CODECOV_TOKEN",
+            "GITHUB_TOKEN",
         ] {
             std::env::remove_var(var);
         }

@@ -399,24 +399,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if !config_for_worker.has_github_credentials() {
                                 return Err("GitHub App credentials not configured".to_string());
                             }
-                            let jwt = github::make_jwt(
-                                config_for_worker.app_id.as_deref().unwrap_or(""),
-                                config_for_worker
-                                    .private_key
-                                    .as_ref()
-                                    .map(|s| s.expose())
-                                    .unwrap_or(""),
-                            ).map_err(|e| e.to_string())?;
-                            let inst: u64 = config_for_worker.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
-                            let tok = github::installation_token(
-                                config_for_worker.github_client.as_ref(),
-                                config_for_worker.rate_limit_tracker.as_ref(),
-                                config_for_worker.github_api_base_url.as_str(),
-                                &jwt,
-                                inst,
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
+                            let tok = if let Some(gt) = config_for_worker.github_token.as_deref() {
+                                gt.to_string()
+                            } else {
+                                let jwt = github::make_jwt(
+                                    config_for_worker.app_id.as_deref().unwrap_or(""),
+                                    config_for_worker
+                                        .private_key
+                                        .as_ref()
+                                        .map(|s| s.expose())
+                                        .unwrap_or(""),
+                                ).map_err(|e| e.to_string())?;
+                                let inst: u64 = config_for_worker.installation_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+                                github::installation_token(
+                                    config_for_worker.github_client.as_ref(),
+                                    config_for_worker.rate_limit_tracker.as_ref(),
+                                    config_for_worker.github_api_base_url.as_str(),
+                                    &jwt,
+                                    inst,
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?
+                            };
                             let (owner, repo_name) = split_repo(&repo).ok_or("invalid repo")?;
                             // Contract: coverage/prod lines are BASE line numbers keyed to the base
                             // commit SHA. Prefer the stored base_sha; fall back to fetching it via
@@ -640,6 +644,7 @@ mod tests {
             app_id: None,
             private_key: None,
             installation_id: None,
+            github_token: None,
             ..Config::for_test()
         };
         let body = r#"{"action":"completed","repository":{"full_name":"owner/repo"},"check_suite":{"head_sha":"abc123","pull_requests":[{"number":42}],"conclusion":"success"}}"#;
