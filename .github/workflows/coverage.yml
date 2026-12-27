@@ -3,19 +3,21 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Base SHA of the PR diff range
+        description: Base SHA of the PR diff range (full or short)
         required: true
       head:
-        description: Head SHA of the PR diff range
+        description: Head SHA of the PR diff range (full or short)
         required: true
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.head }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -25,6 +27,8 @@ jobs:
           RUSTFLAGS: -Cinstrument-coverage
           CARGO_INCREMENTAL: 0
         run: cargo test --no-run --message-format=json > build.json
+      - name: Checkout head commit
+        run: git checkout "${{ github.event.inputs.head }}"
       - name: Resolve test binaries and llvm tools
         id: resolve
         run: |
