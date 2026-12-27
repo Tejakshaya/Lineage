@@ -38,11 +38,13 @@ pub struct Config {
     pub codecov_url: Option<String>,
     pub codecov_token: Option<String>,
     pub github_client: Arc<reqwest::Client>,
+    pub github_api_base_url: String,
     pub rate_limit_tracker: Arc<RateLimitTracker>,
     pub storage: Option<Arc<Storage>>,
 }
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:///tmp/lineage.db?mode=rwc";
+const DEFAULT_GITHUB_API_BASE_URL: &str = "https://api.github.com";
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,6 +59,7 @@ impl std::fmt::Debug for Config {
             .field("prometheus_query", &self.prometheus_query)
             .field("codecov_url", &self.codecov_url)
             .field("codecov_token", &"[redacted]")
+            .field("github_api_base_url", &self.github_api_base_url)
             .field("storage", &"[redacted]")
             .finish()
     }
@@ -89,12 +92,13 @@ impl Config {
             codecov_url: std::env::var("CODECOV_URL").ok(),
             codecov_token: std::env::var("CODECOV_TOKEN").ok(),
             github_client: timed_github_client(),
+            github_api_base_url: std::env::var("GITHUB_API_BASE_URL")
+                .unwrap_or_else(|_| DEFAULT_GITHUB_API_BASE_URL.to_string()),
             rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }
     }
 
-    #[cfg(test)]
     pub fn for_test() -> Self {
         Self {
             sse_token: Some("test-sse-token".into()),
@@ -108,6 +112,7 @@ impl Config {
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
             github_client: timed_github_client(),
+            github_api_base_url: DEFAULT_GITHUB_API_BASE_URL.to_string(),
             rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }

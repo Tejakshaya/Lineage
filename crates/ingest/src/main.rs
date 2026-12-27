@@ -1,6 +1,6 @@
-mod config;
-mod github;
-mod provider;
+pub mod config;
+pub mod github;
+pub mod provider;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -17,10 +17,12 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub use correlator;
+
 /// Split "owner/repo" into (&owner, repo). Returns None if the value isn't a
 /// well-formed "owner/repo" so callers don't hit the GitHub API with empty
 /// segments (which fail silently).
-fn split_repo(repo: &str) -> Option<(String, String)> {
+pub fn split_repo(repo: &str) -> Option<(String, String)> {
     let (owner, repo_name) = repo.split_once('/')?;
     if owner.is_empty() || repo_name.is_empty() {
         return None;
@@ -78,7 +80,7 @@ struct Payload {
     check_suite: Option<CheckSuite>,
 }
 
-async fn events(
+pub async fn events(
     State(config): State<Config>,
     headers: axum::http::HeaderMap,
     Query(p): Query<EventParams>,
@@ -121,12 +123,12 @@ async fn events(
 }
 
 #[derive(Deserialize)]
-struct EventParams {
+pub struct EventParams {
     sha: Option<String>,
 }
 
 #[tracing::instrument(skip(config, headers, body))]
-async fn webhook(
+pub async fn webhook(
     State(config): State<Config>,
     headers: axum::http::HeaderMap,
     body: String,
@@ -210,6 +212,7 @@ async fn webhook(
         Some(j) => github::installation_token(
             config.github_client.as_ref(),
             config.rate_limit_tracker.as_ref(),
+            config.github_api_base_url.as_str(),
             j,
             inst,
         )
@@ -231,6 +234,7 @@ async fn webhook(
             Some(t) => github::fetch_pr_base_sha(
                 config.github_client.as_ref(),
                 config.rate_limit_tracker.as_ref(),
+                config.github_api_base_url.as_str(),
                 t,
                 &owner,
                 &repo_name,
@@ -258,7 +262,7 @@ async fn webhook(
     Ok(StatusCode::OK)
 }
 
-async fn metrics(State(config): State<Config>) -> String {
+pub async fn metrics(State(config): State<Config>) -> String {
     let mut out = String::new();
     let Some(storage) = config.storage.as_ref() else {
         return out;
@@ -272,6 +276,16 @@ async fn metrics(State(config): State<Config>) -> String {
         out.push_str(&format!("lineage_jobs_{} {}\n", status, count));
     }
     out
+}
+
+/// Build the axum Router with all routes and state. Public for integration tests.
+pub fn build_router(config: Config) -> Router {
+    Router::new()
+        .route("/webhook", post(webhook))
+        .route("/events", get(events))
+        .route("/health", get(|| async { "ok" }))
+        .route("/metrics", get(metrics))
+        .with_state(config)
 }
 
 #[tokio::main]
@@ -343,6 +357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let tok = github::installation_token(
                                 config_for_worker.github_client.as_ref(),
                                 config_for_worker.rate_limit_tracker.as_ref(),
+                                config_for_worker.github_api_base_url.as_str(),
                                 &jwt,
                                 inst,
                             )
@@ -358,6 +373,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 github::fetch_pr_base_sha(
                                     config_for_worker.github_client.as_ref(),
                                     config_for_worker.rate_limit_tracker.as_ref(),
+                                    config_for_worker.github_api_base_url.as_str(),
                                     &tok,
                                     &owner,
                                     &repo_name,
@@ -369,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let diff = github::fetch_pr_diff(
                                 config_for_worker.github_client.as_ref(),
                                 config_for_worker.rate_limit_tracker.as_ref(),
+                                config_for_worker.github_api_base_url.as_str(),
                                 &tok,
                                 &owner,
                                 &repo_name,
@@ -443,6 +460,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let rid = github::create_check_run(
                                     config_for_worker.github_client.as_ref(),
                                     config_for_worker.rate_limit_tracker.as_ref(),
+                                    config_for_worker.github_api_base_url.as_str(),
                                     &tok,
                                     &owner,
                                     &repo_name,
@@ -467,6 +485,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     github::update_check_run(
                                         config_for_worker.github_client.as_ref(),
                                         config_for_worker.rate_limit_tracker.as_ref(),
+                                        config_for_worker.github_api_base_url.as_str(),
                                         &tok,
                                         &owner,
                                         &repo_name,
@@ -639,5 +658,101 @@ mod tests {
         let msg = annotation_message(&a);
         assert!(msg.chars().count() <= 403);
         assert!(msg.ends_with("..."));
+    }
+}
+
+#[cfg(test)]
+mod e2e_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    use storage::Storage;
+    use tempfile::NamedTempFile;
+
+    fn compute_signature(secret: &str, body: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    async fn test_storage() -> (Arc<Storage>, String) {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let storage = Arc::new(Storage::new(&url).await.unwrap());
+        (storage, url)
+    }
+
+    #[tokio::test]
+    async fn webhook_enqueues_job_e2e() {
+        let (storage, _url) = test_storage().await;
+        let mut config = Config::for_test();
+        config.storage = Some(storage.clone());
+
+        let body = r#"{"action":"completed","repository":{"full_name":"owner/repo"},"check_suite":{"head_sha":"abc123","pull_requests":[{"number":42}],"conclusion":"success"}}"#;
+        let sig = compute_signature("test-webhook-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        headers.insert("x-github-event", "check_suite".parse().unwrap());
+
+        let result = webhook(State(config), headers, body.to_string()).await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        // Job should be enqueued in the DB.
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status='pending'")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn webhook_idempotent_on_redelivery_e2e() {
+        let (storage, _url) = test_storage().await;
+        let mut config = Config::for_test();
+        config.storage = Some(storage.clone());
+
+        let body = r#"{"action":"completed","repository":{"full_name":"owner/repo"},"check_suite":{"head_sha":"abc123","pull_requests":[{"number":42}],"conclusion":"success"}}"#;
+        let sig = compute_signature("test-webhook-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        headers.insert("x-github-event", "check_suite".parse().unwrap());
+
+        // First delivery enqueues the job.
+        let result = webhook(State(config.clone()), headers.clone(), body.to_string()).await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        // Re-delivery of the same (sha, base_sha) should be debounced -> no new job.
+        let result = webhook(State(config), headers, body.to_string()).await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1, "duplicate job on re-delivery");
+    }
+
+    #[tokio::test]
+    async fn insert_and_get_lines_e2e() {
+        let (storage, _url) = test_storage().await;
+        storage
+            .insert_line(
+                "abc123",
+                "a.rs",
+                5,
+                &["t1".to_string()],
+                &["/api".to_string()],
+                10.0,
+                0.01,
+            )
+            .await
+            .unwrap();
+        let rows = storage.get_lines("abc123").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].file, "a.rs");
+        assert_eq!(rows[0].line, 5);
+        assert_eq!(rows[0].tests, vec!["t1".to_string()]);
+        assert_eq!(rows[0].endpoints, vec!["/api".to_string()]);
     }
 }

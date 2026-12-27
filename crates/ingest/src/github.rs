@@ -111,14 +111,12 @@ pub struct TokenResp {
 pub async fn installation_token(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
+    api_base: &str,
     jwt: &str,
     installation_id: u64,
 ) -> Result<String, reqwest::Error> {
     tracker.throttle_if_needed().await;
-    let url = format!(
-        "https://api.github.com/app/installations/{}/access_tokens",
-        installation_id
-    );
+    let url = format!("{api_base}/app/installations/{installation_id}/access_tokens");
     let resp = client
         .post(&url)
         .bearer_auth(jwt)
@@ -134,6 +132,7 @@ pub async fn installation_token(
 pub async fn fetch_pr_base_sha(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
+    api_base: &str,
     token: &str,
     owner: &str,
     repo: &str,
@@ -148,10 +147,7 @@ pub async fn fetch_pr_base_sha(
     struct Pr {
         base: Base,
     }
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/pulls/{}",
-        owner, repo, pr
-    );
+    let url = format!("{api_base}/repos/{owner}/{repo}/pulls/{pr}");
     let resp = client
         .get(&url)
         .bearer_auth(token)
@@ -166,16 +162,14 @@ pub async fn fetch_pr_base_sha(
 pub async fn fetch_pr_diff(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
+    api_base: &str,
     token: &str,
     owner: &str,
     repo: &str,
     pr: u64,
 ) -> Result<String, reqwest::Error> {
     tracker.throttle_if_needed().await;
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/pulls/{}",
-        owner, repo, pr
-    );
+    let url = format!("{api_base}/repos/{owner}/{repo}/pulls/{pr}");
     let resp = client
         .get(&url)
         .bearer_auth(token)
@@ -192,6 +186,7 @@ pub async fn fetch_pr_diff(
 pub async fn create_check_run(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
+    api_base: &str,
     token: &str,
     owner: &str,
     repo: &str,
@@ -201,7 +196,7 @@ pub async fn create_check_run(
     annotations: &[(&str, i64, &str)],
 ) -> Result<i64, String> {
     create_check_run_at(
-        "https://api.github.com",
+        api_base,
         client,
         tracker,
         token,
@@ -282,6 +277,7 @@ pub async fn create_check_run_at(
 pub async fn update_check_run(
     client: &reqwest::Client,
     tracker: &RateLimitTracker,
+    api_base: &str,
     token: &str,
     owner: &str,
     repo: &str,
@@ -290,10 +286,7 @@ pub async fn update_check_run(
     annotations: &[(&str, i64, &str)],
 ) -> Result<(), reqwest::Error> {
     tracker.throttle_if_needed().await;
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/check-runs/{}",
-        owner, repo, run_id
-    );
+    let url = format!("{api_base}/repos/{owner}/{repo}/check-runs/{run_id}");
     let ann: Vec<_> = annotations
         .iter()
         .map(|(f, l, m)| {

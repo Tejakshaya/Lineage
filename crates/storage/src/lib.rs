@@ -231,7 +231,7 @@ impl Storage {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         sqlx::query(
-            "INSERT INTO jobs (pr_key, sha, base_sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
+            "INSERT INTO jobs (pr_key, sha, base_sha, repo, pr_number, status, next_run_at, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(pr_key, sha) DO NOTHING",
         )
         .bind(pr_key)
         .bind(sha)
