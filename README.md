@@ -92,7 +92,7 @@ Illustrative output (the actual payload is SSE JSON plus a GitHub Check Run with
  45  ctx  process(validated)                          [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
 ```
 
-Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream.
+Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream. Lineage does not modify the PR diff view itself — annotations appear in the Check Run's "Files changed" tab and via the SSE stream.
 
 ## Quickstart (local)
 
@@ -117,7 +117,7 @@ cargo --version
 git clone https://github.com/Tejakshaya/Lineage.git
 cd Lineage
 cargo build --workspace
-cargo test --workspace        # 68 tests
+cargo test --workspace        # 90 tests
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
 ```
@@ -190,7 +190,7 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `APP_ID` | ingest | GitHub App id |
 | `INSTALLATION_ID` | ingest | Installation id of the App on the target repo (required, otherwise jobs silently no-op) |
 | `PROMETHEUS_URL` | ingest | Prometheus base URL (optional) |
-| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional) |
+| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional; requires high-cardinality file/line labels in your metrics, which most setups do not emit) |
 | `CODECOV_URL` | ingest | Codecov base URL (optional, legacy — replaced by Tier 3 Action) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional, legacy — replaced by Tier 3 Action) |
 | `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |
