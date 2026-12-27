@@ -215,7 +215,7 @@ Querying "which tests cover line X" is now a plain `SELECT test_name FROM line_t
 ## Running tests / CI
 
 ```bash
-cargo test --workspace          # 68 tests (43 correlator + 19 ingest + 6 storage)
+cargo test --workspace          # 89 tests (45 correlator + 34 ingest + 10 storage)
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
 cargo build --workspace

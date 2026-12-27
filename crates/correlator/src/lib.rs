@@ -21,46 +21,6 @@ pub struct DiffHunk {
     pub old_to_new: Vec<Option<usize>>,
 }
 
-#[derive(Deserialize)]
-struct DiffHunkRaw {
-    #[serde(default)]
-    file: Option<String>,
-    #[serde(default)]
-    old_file: Option<String>,
-    #[serde(default)]
-    new_file: Option<String>,
-    old_start: usize,
-    new_start: usize,
-    old_count: usize,
-    new_count: usize,
-    #[serde(default)]
-    old_to_new: Vec<Option<usize>>,
-}
-
-impl<'de> Deserialize<'de> for DiffHunk {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = DiffHunkRaw::deserialize(deserializer)?;
-        let old_file = raw.old_file.or(raw.file.clone()).unwrap_or_default();
-        let new_file = raw
-            .new_file
-            .or(raw.file)
-            .unwrap_or_else(|| old_file.clone());
-        Ok(DiffHunk {
-            file: new_file.clone(),
-            old_file,
-            new_file,
-            old_start: raw.old_start,
-            new_start: raw.new_start,
-            old_count: raw.old_count,
-            new_count: raw.new_count,
-            old_to_new: raw.old_to_new,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CoverageEntry {
     pub file: String,

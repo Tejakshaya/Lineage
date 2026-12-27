@@ -259,11 +259,13 @@ impl Storage {
         Ok(())
     }
 
-    pub fn cache_get(&self, key: &str) -> Option<String> {
+    #[cfg(test)]
+    fn cache_get(&self, key: &str) -> Option<String> {
         self.cache.get(key)
     }
 
-    pub fn cache_set(&self, key: String, val: String) {
+    #[cfg(test)]
+    fn cache_set(&self, key: String, val: String) {
         self.cache.insert(key, val);
     }
 }

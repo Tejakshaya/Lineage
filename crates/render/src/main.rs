@@ -16,16 +16,27 @@ struct Params {
     sha: Option<String>,
 }
 
+struct AppState {
+    storage: Arc<Storage>,
+    sse_token: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    let db = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:///tmp/lineage.db".into());
+    let db = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "sqlite:///tmp/lineage.db?mode=rwc".into());
+    let sse_token = std::env::var("SSE_TOKEN").ok();
     let shared = Arc::new(Storage::new(&db).await?);
+    let state = Arc::new(AppState {
+        storage: shared,
+        sse_token,
+    });
     let app = Router::new()
         .route("/events", get(handler))
-        .with_state(shared.clone());
+        .with_state(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], 3001));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -33,11 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn handler(
-    State(storage): State<Arc<Storage>>,
+    State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     Query(p): Query<Params>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let expected = std::env::var("SSE_TOKEN").unwrap_or_default();
+    let expected = state.sse_token.as_deref().unwrap_or_default();
     let provided = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -48,6 +59,7 @@ async fn handler(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sha = p.sha.unwrap_or_default();
+    let storage = state.storage.clone();
 
     // Cancellation token: the stream selects on its 2s tick and on this token,
     // and a guard cancels the token when the stream is dropped (client

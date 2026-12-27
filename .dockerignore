@@ -1,4 +1,9 @@
+target/
+.git/
+.github/
 .env
-.git
-target
+*.env
 *.db
+*.db-shm
+*.db-wal
+node_modules/

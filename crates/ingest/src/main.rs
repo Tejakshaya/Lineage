@@ -299,7 +299,6 @@ pub fn build_router(config: Config) -> Router {
 }
 
 #[tokio::main]
-#[allow(clippy::collapsible_match)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -336,13 +335,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                 };
-                if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
+                if let Ok(Some((id, _pr_key, sha, base_sha, repo, pr_number))) = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
                     "SELECT id, pr_key, sha, base_sha, repo, pr_number FROM jobs WHERE status='pending' AND next_run_at <= strftime('%s','now') ORDER BY id LIMIT 1",
                 )
                 .fetch_optional(&storage.pool)
                 .await
                 {
-                    if let Some((id, _pr_key, sha, base_sha, repo, pr_number)) = row {
                         // claim
                         let claimed = sqlx::query("UPDATE jobs SET status='running', attempts=attempts+1 WHERE id=? AND status='pending'")
                             .bind(id).execute(&storage.pool).await.map(|r| r.rows_affected()).unwrap_or(0);
@@ -527,7 +525,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         tracing::info!("job {} processed in {:?}", id, start.elapsed());
-                    }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
