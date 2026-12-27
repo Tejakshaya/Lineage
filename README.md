@@ -1,35 +1,250 @@
-# Lineage 
+# Lineage
 
-Annotates every line of pull request diff with two signals
-- covering tests -which tests exercise that line
-- live production traffic - which endpoints hit that line with request rate and error rate
+> Annotate pull request diffs with the tests that cover each line and the production traffic that hits it. Reviewers see the impact and not just the changes
 
-Reviewers see the blast radius and untested paths inline instead of a raw diff..
+---
 
-## Status of this project:
-Experimental/Test Phase, Rust backend. 
-First target repo language: Go (or Python)
-(MVP scope only - one backend language (Rust), one target repo language (Go or Python), one profiler, one coverage provider. Full multi-language, multi-provider annotation is not yet supported. Expect breaking changes.)
+## Table of contents
 
-## How it works
-- github app receives `check_suite.completed` webhook (CI finished)
-- ingest fans out to the coverage provider + profiler + trace backend
-- correlator maps each changed line to tests and prod endpoints through diff-hunk offsets + AST symbol anchoring
-- render posts a github check run and serves an SSE-annotated diff view 
+1. [What it is](#what-it-is)
+2. [Why](#why)
+3. [Architecture](#architecture)
+4. [Repository layout](#repository-layout)
+5. [Preview](#preview)
+6. [Quickstart (local)](#quickstart-local)
+7. [Environment variables](#environment-variables)
+8. [Database & migrations](#database--migrations)
+9. [Running tests / CI](#running-tests--ci)
+10. [Docker](#docker)
+11. [Roadmap - what's next](#roadmap--whats-next)
+12. [Troubleshooting](#troubleshooting)
+13. [License](#license)
 
-## Why not existing tools? 
-Test Impact Analysis, continuos profiles and trace linkers each cover only one slice, non unifies them into a PR diff view.
+---
 
-# Architecture:
+## What it is
 
-- ingest (axum/tokio) - webhook reciver, fan out with bounded channels
-- storage (SQLite/postgres + moka LRU)- commit SHA keyed and per pod embedded DB
-- correlator (rayon)- hunk offset translation, AST anchoring and inverted indexes
-- render (SSE + GitHub Check Run API): debounced, batched and rate limited
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** and **production telemetry** and renders an annotated view of every changed line:
 
-## Event Sequence
-push → `pull_request.opened` (metadata only) → CI → `check_suite.completed` → ingest → providers → storage → correlator → render → annotated PR
-## Constraints
-- never fetch coverage before CI completes
-- no shared RocksDB across pods
-- debounce force-pushes and respect GitHub 5k/hr + secondary limits
+- which tests exercise it
+- which production endpoints hit it
+- request rate and error rate per line
+
+It essententially runs as two services:
+
+- **ingest** — receives GitHub webhooks, queues jobs, fetches coverage + prod metrics, translates base SHA line numbers to head SHA line numbers and stores results in SQLite
+- **render** — serves an SSE stream of annotated lines for a given commit SHA
+
+## Why
+
+Personally I think code review today is blind to impact...
+A reviewer sees *what* changed but not *what breaks* if it's wrong or *how hot* that path is in production. 
+Lineage closes that gap:
+
+- a change touching a line covered by 3 tests and serving 12k req/min gets different scrutiny than a dead branch
+- deleted lines that still carry prod traffic surface as risk before merge
+- rename-only hunks and multi-file diffs are handled correctly, so annotations never silently land on the wrong file
+- base SHA keying means coverage/prod data stays consistent even across force-pushes and rebase
+
+## Architecture
+<img width="1422" height="1369" alt="760581817-ec4fdd00-ddca-48b2-b0f7-87c8feb6fd24" src="https://github.com/user-attachments/assets/8f903560-4008-4381-9674-3ba9718e343b" />
+
+Invariants:
+
+- a single shared `Arc<Storage>` pool is created once in `main()` (connect + migrate) and reused everywhere — never `Storage::new()` in hot loops
+- `should_process(&key, &sha, &base_sha)` gates enqueue; skips only when same `(sha, base_sha)` already processed
+- `CoverageEntry.line` / `ProdHit.line` are keyed to **base** commit SHA; `translate_line` converts to head SHA
+- SQLite uses WAL + `busy_timeout=5000` for concurrent readers/writers
+
+## Repository layout
+
+```
+Lineage/
+├── crates/
+│   ├── correlator/          # diff parsing + line translation + correlation
+│   │   └── src/
+│   │       ├── lib.rs       # translate_line, correlate, DiffHunk
+│   │       └── parse.rs     # parse_diff, split_diff_git_paths
+│   ├── storage/             # SQLite pool, moka cache, migrations
+│   │   ├── src/lib.rs       # Storage, LineRecord, insert/get lines
+│   │   └── migrations/      # 0001..0006
+│   ├── ingest/              # webhook, worker, GitHub client, providers, SSE
+│   │   └── src/
+│   │       ├── main.rs      # webhook, worker loop, events/metrics, SSE auth
+│   │       ├── config.rs    # Config (SecretString, storage, clients)
+│   │       ├── github.rs    # RateLimitTracker, installation tokens, check runs
+│   │       └── provider.rs  # fetch_prometheus, fetch_codecov
+│   └── render/              # SSE endpoint + SSE token auth
+│       └── src/main.rs
+├── Cargo.toml               # workspace
+└── README.md
+```
+
+## Preview
+
+```
+@@ -42,6 +42,8 @@ fn handle_request(...) {
+ 42  ctx  fn handle_request(...) {                    [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
+ 43 +new  let validated = validate(input);            [tests: 2] [endpoints: GET /api/users]  842 req/min  0.1% err
+ 44 +new  if !validated { return Err(...); }          [tests: 1] [endpoints: GET /api/users]  842 req/min  0.1% err
+ 45  ctx  process(validated)                          [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
+```
+
+## Quickstart (local)
+
+### 1. Prerequisites
+
+- Rust 1.75+ (`rustup install stable`)
+- SQLite 3.35+ (for `ALTER TABLE ... DROP COLUMN` in migration 0006)
+- A GitHub App (app id + private key) for installation tokens
+- (Optional) `cargo-watch` for dev
+
+Verify:
+
+```bash
+rustc --version        # rustc 1.75.0 or newer
+sqlite3 --version      # 3.35.0 or newer
+cargo --version
+```
+
+### 2. Clone & build
+
+```bash
+git clone https://github.com/Tejakshaya/Lineage.git
+cd Lineage
+cargo build --workspace
+cargo test --workspace        # 68 tests
+cargo clippy --workspace -- -D warnings
+cargo fmt --check
+```
+
+### 3. Set up an environment
+
+Create a `.env` (or export) with:
+
+```bash
+export DATABASE_URL="sqlite:///tmp/lineage.db?mode=rwc"
+export WEBHOOK_SECRET="your-webhook-hmac-secret"   # unset → webhook returns 401
+export SSE_TOKEN="your-sse-token"                  # unset → SSE auth skipped
+export APP_ID="123456"
+export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
+```
+
+> use a persistent path for `DATABASE_URL` in production (not `/tmp`).
+
+### 4. Run ingest
+
+```bash
+cargo run -p ingest
+# listens on :3000 by default
+# runs migrations on startup, starts worker pool
+```
+
+### 5. Run render (separate terminal)
+
+```bash
+DATABASE_URL="sqlite:///tmp/lineage.db" SSE_TOKEN="your-sse-token" cargo run -p render
+# listens on :3001
+```
+
+### 6. Wire the GitHub webhook
+
+In your GitHub App settings, point the webhook URL at:
+
+```
+http://<host>:3000/webhook
+```
+
+with content type `application/json` and the `WEBHOOK_SECRET` as the secret. Subscribe to `pull_request` events.
+
+### 7. Smoke test
+
+```bash
+# health
+curl http://localhost:3000/health
+
+# SSE stream for a commit
+curl -N -H "Authorization: Bearer $SSE_TOKEN" \
+  "http://localhost:3001/events?sha=<commit-sha>"
+```
+
+## Environment variables
+
+| Var | Service | Purpose |
+|---|---|---|
+| `DATABASE_URL` | both | SQLite path (use a persistent volume in prod) |
+| `WEBHOOK_SECRET` | ingest | GitHub webhook HMAC secret (unset → 401, no state leak) |
+| `SSE_TOKEN` | both | SSE auth token (unset → auth skipped) |
+| `PRIVATE_KEY` | ingest | GitHub App private key (stored as zero-on-drop `SecretString`) |
+| `APP_ID` | ingest | GitHub App id |
+| `RUST_LOG` | both | tracing filter (e.g. `info,lineage=debug`) |
+
+## Database & migrations
+
+Migrations live in `crates/storage/migrations/` and they run automatically on `Storage::new()` via sqlx:
+
+| Migration | Purpose |
+|---|---|
+| `0001_init.sql` | `lines`, `check_runs`, `debounce`, `jobs` (base_sha included) |
+| `0002_add_jobs_base_sha.sql` | adds `base_sha` to `jobs` |
+| `0003_unique_lines.sql` | dedup + unique index on `lines(sha, file, line)` |
+| `0004_drop_commits.sql` | removes unused `commits` table |
+| `0005_normalize_tests_endpoints.sql` | creates `line_tests`, `line_endpoints` child tables |
+| `0006_drop_legacy_columns.sql` | drops `tests`/`endpoints` columns from `lines` |
+
+Schema highlights:
+
+- `lines(sha, file, line, req_per_min, err_rate)` — one row per (sha,file,line)
+- `line_tests(sha, file, line, test_name)` — many tests per line
+- `line_endpoints(sha, file, line, endpoint)` — many endpoints per line
+- `jobs(pr_key, sha, base_sha, repo, pr_number, status, attempts, ...)` — queue
+- `debounce(pr_key, sha, base_sha)` — idempotency gate
+
+Querying "which tests cover line X" is now a plain `SELECT test_name FROM line_tests WHERE sha=? AND file=? AND line=?` — no app-side string splitting.
+
+## Running tests / CI
+
+```bash
+cargo test --workspace          # 68 tests (43 correlator + 19 ingest + 6 storage)
+cargo clippy --workspace -- -D warnings
+cargo fmt --check
+cargo build --workspace
+```
+
+CI pipeline (all must pass):
+
+1. `cargo fmt --check`
+2. `cargo clippy --workspace -- -D warnings`
+3. `cargo build --workspace`
+4. `cargo test --workspace`
+
+## Docker
+
+```bash
+docker build -t lineage .
+docker run -p 3000:3000 -p 3001:3001 \
+  -e DATABASE_URL="sqlite:///data/lineage.db?mode=rwc" \
+  -e WEBHOOK_SECRET=... -e SSE_TOKEN=... -e APP_ID=... -e PRIVATE_KEY=... \
+  -v lineage-data:/data lineage
+```
+
+Runs both ingest and render in one container (`ingest & render & wait`). Splitting into separate containers + a persistent volume is on the roadmap. 
+## Roadmap - what's next
+
+- integration/e2e tests for worker + webhook + SSE flow (currently zero)
+- AST symbol anchoring fallback for Go/Python (line translation beyond hunks)
+- split ingest and render into separate containers
+- persistent DB volume (move off `/tmp`, fix world-writable)
+- broader language support beyond Go/Python
+- real diff alignment (Myers) to replace positional replacement heuristic
+
+## Troubleshooting
+
+- **"database is locked"**  ensure WAL is enabled (automatic in `Storage::new`); check `PRAGMA journal_mode` returns `wal`
+- **Webhook returns 401** - `WEBHOOK_SECRET` unset or signature mismatch; both return 401 by design (no state leak)
+- **SSE returns 401** - `SSE_TOKEN` set but request missing/wrong `Authorization: Bearer` header
+- **Migration fails on `DROP COLUMN`** — need SQLite 3.35+; upgrade or skip migration 0006
+- **Clippy `let_unit_value`** - `cache.insert` returns `()`; call without `let _ =`
+
+## License
+ MIT
