@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use storage::Storage;
+use zeroize::Zeroize;
 
 use crate::github::RateLimitTracker;
 
@@ -7,12 +8,11 @@ use crate::github::RateLimitTracker;
 /// window in which a plaintext secret (e.g. a GitHub App RSA private key)
 /// lives in process memory.
 ///
-/// WARNING: This is best-effort only. LLVM may elide the zeroing write, the
-/// allocator may keep the pages in RAM or swap, and the original `String`
-/// passed to [`SecretString::new`] may linger elsewhere (e.g. in env vars
-/// visible via /proc/<pid>/environ). For stronger guarantees use the
-/// `zeroize` crate. This only hardens in-process memory; it is not a security
-/// boundary.
+/// WARNING: Best-effort with respect to the original `String` passed to
+/// [`SecretString::new`] (it may linger elsewhere, e.g. in env vars visible
+/// via /proc/<pid>/environ) and to the allocator keeping pages in RAM or
+/// swap. The buffer itself is zeroized via the `zeroize` crate. This only
+/// hardens in-process memory; it is not a security boundary.
 pub struct SecretString(Vec<u8>);
 
 impl SecretString {
@@ -26,12 +26,8 @@ impl SecretString {
 
 impl Drop for SecretString {
     fn drop(&mut self) {
-        // Volatile write to discourage LLVM from eliding the zeroing.
-        if !self.0.is_empty() {
-            unsafe {
-                std::ptr::write_bytes(self.0.as_mut_ptr(), 0, self.0.len());
-            }
-        }
+        // zeroize zeroes the buffer in a way that resists LLVM elision.
+        self.0.zeroize();
     }
 }
 

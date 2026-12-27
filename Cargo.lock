@@ -1085,6 +1085,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "urlencoding",
+ "zeroize",
 ]
 
 [[package]]
