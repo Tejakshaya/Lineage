@@ -281,13 +281,17 @@ pub async fn update_check_run(
     repo: &str,
     run_id: i64,
     summary: &str,
+    annotations: &[(&str, i64, &str)],
 ) -> Result<(), reqwest::Error> {
     tracker.throttle_if_needed();
+    let ann: Vec<_> = annotations.iter().map(|(f, l, m)| serde_json::json!({
+        "path": f, "start_line": l, "end_line": l, "annotation_level": "notice", "message": m
+    })).collect();
     let url = format!(
         "https://api.github.com/repos/{}/{}/check-runs/{}",
         owner, repo, run_id
     );
-    let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary } });
+    let body = serde_json::json!({ "output": { "title": "Lineage", "summary": summary, "annotations": ann } });
     let resp = client
         .patch(&url)
         .bearer_auth(token)

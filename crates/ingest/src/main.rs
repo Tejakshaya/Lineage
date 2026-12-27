@@ -405,7 +405,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             let summary = format!("{} hunks annotated", hunks.len());
-                            let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).map(|a| (a.file.as_str(), a.line as i64, "Lineage")).collect();
+                            let messages: Vec<String> = annotated.iter().take(50).map(|a| {
+                                format!("tests: {} | endpoints: {} | {:.0} req/min | {:.2}% err",
+                                    a.tests.join(", "), a.endpoints.join(", "), a.req_per_min, a.err_rate * 100.0)
+                            }).collect();
+                            let anns: Vec<(&str, i64, &str)> = annotated.iter().take(50).zip(messages.iter()).map(|(a, m)| (a.file.as_str(), a.line as i64, m.as_str())).collect();
                             let _guard = CHECK_RUN_LOCK.lock().await;
                             // Ensure a check run exists for this SHA, creating it if needed.
                             // Create/update failures propagate so the job is NOT marked
@@ -420,6 +424,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     &repo_name,
                                     rid,
                                     &summary,
+                                    &anns,
                                 )
                                 .await
                                 .map_err(|e| e.to_string())?,
