@@ -829,9 +829,31 @@ mod e2e_tests {
     }
 
     #[tokio::test]
+    async fn coverage_endpoint_stores_lines_and_tests() {
+        let (storage, _url) = test_storage().await;
+        let mut config = Config::for_test();
+        config.storage = Some(storage.clone());
+
+        let body = r#"{"changed":[{"file":"src/lib.rs","line":5,"tests":["t1","t2"]},{"file":"src/lib.rs","line":6,"tests":[]}]}"#;
+        let result = coverage(
+            State(config),
+            Query(CoverageQuery {
+                sha: Some("abc123".to_string()),
+            }),
+            body.to_string(),
+        )
+        .await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        let rows = storage.get_lines("abc123").await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let r = rows.iter().find(|r| r.line == 5).unwrap();
+        assert_eq!(r.tests, vec!["t1".to_string(), "t2".to_string()]);
+        let r2 = rows.iter().find(|r| r.line == 6).unwrap();
+        assert!(r2.tests.is_empty());
+    }
+    #[tokio::test]
     async fn pull_request_opened_enqueues_job_e2e() {
-        // Regression: pull_request opened/synchronize/reopened events must
-        // enqueue a job for the PR head SHA, not return 200 silently.
         let (storage, _url) = test_storage().await;
         let mut config = Config::for_test();
         config.storage = Some(storage.clone());

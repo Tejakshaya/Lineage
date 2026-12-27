@@ -50,13 +50,13 @@ impl RateLimitTracker {
         reset.saturating_sub(now)
     }
 
-    /// Sleep before the next call when the primary rate limit is exhausted
-    /// (remaining == 0), until the reset timestamp. Deliberately does not sleep
-    /// while tokens remain: GitHub returns 403/429 when a request would exceed
-    /// the limit, and callers retry with backoff. When no reset timestamp is
-    /// available yet, fall back to a short backoff instead of spinning.
+    /// Sleep before the next call when the primary rate limit is nearly exhausted
+    /// (remaining <= SAFETY_MARGIN), until the reset timestamp. GitHub may return
+    /// 429 before remaining hits 0, so we back off early. When no reset timestamp
+    /// is available yet, fall back to a short backoff instead of spinning.
     pub async fn throttle_if_needed(&self) {
-        if self.remaining.load(Ordering::Relaxed) == 0 {
+        const SAFETY_MARGIN: usize = 10;
+        if self.remaining.load(Ordering::Relaxed) <= SAFETY_MARGIN {
             let wait = self.seconds_until_reset();
             if wait > 0 {
                 tokio::time::sleep(Duration::from_secs(wait.max(1))).await;
