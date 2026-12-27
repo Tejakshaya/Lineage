@@ -93,6 +93,9 @@ pub async fn fetch_prometheus(base_url: &str, query: &str) -> Result<Vec<ProdHit
         .unwrap_or_default();
     let resp = client.get(&url).send().await
         .map_err(|e| format!("fetch_prometheus: request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("fetch_prometheus: HTTP {}", resp.status()));
+    }
     let text = resp
         .text()
         .await
