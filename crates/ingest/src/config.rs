@@ -77,7 +77,12 @@ impl Config {
             prometheus_query: std::env::var("PROMETHEUS_QUERY").ok(),
             codecov_url: std::env::var("CODECOV_URL").ok(),
             codecov_token: std::env::var("CODECOV_TOKEN").ok(),
-            github_client: Arc::new(reqwest::Client::new()),
+            github_client: Arc::new(
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .unwrap_or_default(),
+            ),
             rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }
@@ -96,7 +101,12 @@ impl Config {
             prometheus_query: Some("rate(http_requests_total[5m])".into()),
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
-            github_client: Arc::new(reqwest::Client::new()),
+            github_client: Arc::new(
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .unwrap_or_default(),
+            ),
             rate_limit_tracker: Arc::new(RateLimitTracker::new()),
             storage: None,
         }

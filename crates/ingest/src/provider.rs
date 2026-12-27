@@ -87,8 +87,11 @@ pub async fn fetch_prometheus(base_url: &str, query: &str) -> Result<Vec<ProdHit
         base_url.trim_end_matches('/'),
         urlencoding::encode(query)
     );
-    let resp = reqwest::get(&url)
-        .await
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
+    let resp = client.get(&url).send().await
         .map_err(|e| format!("fetch_prometheus: request failed: {e}"))?;
     let text = resp
         .text()
@@ -206,7 +209,10 @@ pub async fn fetch_codecov(
     token: Option<&str>,
 ) -> Result<Vec<CoverageEntry>, String> {
     let url = build_codecov_url(base_url, owner, repo, sha);
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
     let mut req = client.get(&url);
     if let Some(t) = token {
         req = req.header("Authorization", format!("Bearer {}", t));
