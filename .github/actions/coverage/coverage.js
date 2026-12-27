@@ -18,9 +18,10 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--out") o.out = args[++i];
   else if (a === "--base") o.base = args[++i];
   else if (a === "--head") o.head = args[++i];
+  else if (a === "--repo-root") o.repoRoot = args[++i];
   else if (a === "--annotations") o.annotations = true;
   else if (a === "--help") {
-    console.log("usage: coverage.js --coverage <json> --diff <patch> [--out <file>] [--annotations]");
+    console.log("usage: coverage.js --coverage <json> (--diff <patch> | --base <sha> --head <sha>) [--repo-root <dir>] [--out <file>] [--annotations]");
     process.exit(0);
   }
 }
@@ -29,8 +30,11 @@ if (!o.coverage || (!o.diff && !(o.base && o.head))) {
   process.exit(2);
 }
 
+const repoRootNorm = o.repoRoot ? o.repoRoot.replace(/\\/g, "/").replace(/\/$/, "") : null;
 function normFile(f) {
-  return String(f).replace(/^(a|b)\//, "").replace(/^\.\//, "");
+  let p = String(f).replace(/\\/g, "/");
+  if (repoRootNorm && p.startsWith(repoRootNorm + "/")) p = p.slice(repoRootNorm.length + 1);
+  return p.replace(/^(a|b)\//, "").replace(/^\.\//, "");
 }
 
 const tests = new Map();

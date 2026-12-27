@@ -3,18 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Base SHA of the PR diff range (e.g. ${{ github.event.pull_request.base.sha }})
+        description: Base SHA of the PR diff range
         required: true
       head:
-        description: Head SHA of the PR diff range (e.g. ${{ github.event.pull_request.head.sha }})
+        description: Head SHA of the PR diff range
         required: true
-  # NOTE: enable `pull_request:` once the cargo-llvm-cov --per-test command and
-  # normalized export below have been validated against a real run.
+  # NOTE: enable `pull_request:` only after the steps below are validated
+  # via a manual dispatch / test PR.
   # pull_request:
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: sqlite:///tmp/lineage_cov.db?mode=rwc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,23 +25,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov
-      # NOTE: the exact `cargo llvm-cov --per-test` invocation and the shape of
-      # its JSON export have NOT been validated here. Confirm in CI before
-      # enabling pull_request. The step below is a placeholder that must produce
-      # normalized JSON: { "test name": [ { "file": "...", "line": N }, ... ] }.
-      - name: Produce per-test coverage (placeholder - confirm format in CI)
-        id: cov
+      - name: Build instrumented tests
         run: |
-          # cargo llvm-cov --per-test <test-filter>  # <- confirm exact command
-          # normalize export to {test:[{file,line}]} and write coverage.json
-          echo "coverage-file=coverage.json" >> "$GITHUB_OUTPUT"
-          echo '{}' > coverage.json
+          export RUSTFLAGS="-Cinstrument-coverage"
+          export CARGO_INCREMENTAL=0
+          cargo test --no-run --message-format=json > build.json 2>build.err || { cat build.err; exit 1; }
+      - name: Resolve test binaries and llvm tools
+        id: resolve
+        run: |
+          BINARIES=$(jq -r 'select(.executable) | .executable' build.json | sort -u)
+          echo "BINARIES<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$BINARIES" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          LLVM_BIN="$(dirname "$(command -v llvm-cov || true)")"
+          if [ -z "$LLVM_BIN" ]; then
+            LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+          fi
+          echo "llvm-bin=$LLVM_BIN" >> "$GITHUB_OUTPUT"
+      - name: Extract per-test coverage
+        run: |
+          LLVM_BIN="${{ steps.resolve.outputs.llvm-bin }}"
+          i=0
+          for bin in ${{ steps.resolve.outputs.BINARIES }}; do
+            i=$((i+1))
+            echo "extracting: $bin"
+            node .github/actions/coverage/extract.js "$bin" "$LLVM_BIN" "${{ github.workspace }}" "percrate_$i.json" ".*"
+          done
+          node .github/actions/coverage/merge_coverage.js --out coverage.json percrate_*.json
+      - name: Diff vs base
+        run: git diff "${{ github.event.inputs.base }}...${{ github.event.inputs.head }}" > diff.patch
       - name: Intersect coverage with diff and post check run
         uses: ./.github/actions/coverage
         with:
-          coverage-file: ${{ steps.cov.outputs.coverage-file }}
+          coverage-file: coverage.json
           diff-base: ${{ github.event.inputs.base }}
           diff-head: ${{ github.event.inputs.head }}
           check-run-name: Lineage coverage
