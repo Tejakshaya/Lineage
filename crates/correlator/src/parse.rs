@@ -530,7 +530,3 @@ fn parse_hunk_body(
 
     old_to_new
 }
-
-
-
-
