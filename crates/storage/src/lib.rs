@@ -106,12 +106,11 @@ impl Storage {
     #[tracing::instrument(skip(self))]
     pub async fn prune_old_shas(&self, keep: usize) -> Result<u64, sqlx::Error> {
         // Delete lines for all but the most recent `keep` distinct SHAs.
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT sha FROM lines ORDER BY sha DESC LIMIT -1 OFFSET ?",
-        )
-        .bind(keep as i64)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT sha FROM lines ORDER BY sha DESC LIMIT -1 OFFSET ?")
+                .bind(keep as i64)
+                .fetch_all(&self.pool)
+                .await?;
         let mut deleted = 0u64;
         for (sha,) in &rows {
             let r = sqlx::query("DELETE FROM lines WHERE sha = ?")
@@ -459,7 +458,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         // Tests and endpoints are merged, not replaced.
         assert_eq!(rows[0].tests, vec!["t1".to_string(), "t2".to_string()]);
-        assert_eq!(rows[0].endpoints, vec!["/new".to_string(), "/old".to_string()]);
+        assert_eq!(
+            rows[0].endpoints,
+            vec!["/new".to_string(), "/old".to_string()]
+        );
         assert!((rows[0].req_per_min - 2.0).abs() < 1e-9);
     }
 
