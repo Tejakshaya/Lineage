@@ -117,7 +117,7 @@ cargo --version
 git clone https://github.com/Tejakshaya/Lineage.git
 cd Lineage
 cargo build --workspace
-cargo test --workspace        # 91 tests
+cargo test --workspace        # 92 tests
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
 ```
@@ -223,7 +223,7 @@ Querying "which tests cover line X" is now a plain `SELECT test_name FROM line_t
 ## Running tests / CI
 
 ```bash
-cargo test --workspace          # 91 tests (45 correlator + 36 ingest + 10 storage)
+cargo test --workspace          # 92 tests (45 correlator + 36 ingest + 11 storage)
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
 cargo build --workspace
