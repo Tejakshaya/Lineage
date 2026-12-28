@@ -48,6 +48,9 @@ pub struct AnnotatedLine {
     /// True when coverage data mapped to this line (test names may still be
     /// empty, e.g. Codecov v2 coverage arrays without test attribution).
     pub has_coverage: bool,
+    /// True when this line was deleted in the diff. Only set when a base-side
+    /// line has coverage/prod data but no corresponding head line (deleted).
+    pub deleted: bool,
 }
 
 /// Contract: CoverageEntry.line and ProdHit.line are BASE (pre-PR / old)
@@ -227,7 +230,63 @@ pub fn correlate(
         }
     }
 
-    keys.par_iter()
+    // collect all keys: only lines within hunk new-line ranges
+    let mut hunk_lines: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut pure_rename_files: BTreeSet<String> = BTreeSet::new();
+    let mut deleted_keys: BTreeSet<(String, usize)> = BTreeSet::new();
+    for h in hunks {
+        if h.old_count == 0
+            && h.new_count == 0
+            && !h.old_file.is_empty()
+            && h.old_file != h.new_file
+        {
+            pure_rename_files.insert(h.new_file.clone());
+        }
+        for l in h.new_start..(h.new_start + h.new_count) {
+            hunk_lines.insert((h.new_file.clone(), l));
+        }
+        // Deleted lines: old lines with old_to_new[idx] == None.
+        // Surface them when they carry coverage or prod traffic (risk signal).
+        if h.old_count > 0 {
+            for (idx, mapped) in h.old_to_new.iter().enumerate() {
+                if mapped.is_none() {
+                    let old_line = h.old_start + idx;
+                    let has_cov = coverage.iter().any(|c| c.file == h.old_file && c.line == old_line);
+                    let has_prod = prod.iter().any(|p| p.file == h.old_file && p.line == old_line);
+                    if has_cov || has_prod {
+                        deleted_keys.insert((h.old_file.clone(), old_line));
+                    }
+                }
+            }
+        }
+    }
+    let mut keys: BTreeSet<(String, usize)> = BTreeSet::new();
+    if hunk_lines.is_empty() {
+        // pure rename or no hunks: include all translated entries
+        for k in cov_map.keys() {
+            keys.insert(k.clone());
+        }
+        for k in prod_map.keys() {
+            keys.insert(k.clone());
+        }
+    } else {
+        for k in cov_map.keys() {
+            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
+                keys.insert(k.clone());
+            }
+        }
+        for k in prod_map.keys() {
+            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
+                keys.insert(k.clone());
+            }
+        }
+        for k in &hunk_lines {
+            keys.insert(k.clone());
+        }
+    }
+
+    let mut out: Vec<AnnotatedLine> = keys
+        .par_iter()
         .map(|(file, line)| {
             let tests = cov_map
                 .get(&(file.clone(), *line))
@@ -245,9 +304,34 @@ pub fn correlate(
                 req_per_min: req,
                 err_rate,
                 has_coverage: cov_map.contains_key(&(file.clone(), *line)),
+                deleted: false,
             }
         })
-        .collect()
+        .collect();
+
+    // Append deleted lines with their base-side coverage/prod data.
+    for (file, line) in deleted_keys {
+        let c = coverage.iter().find(|c| c.file == file && c.line == line);
+        let tests = c.map(|c| c.tests.clone()).unwrap_or_default();
+        let p = prod.iter().find(|p| p.file == file && p.line == line);
+        let (endpoints, req, err_rate) = match p {
+            Some(p) => (p.endpoints.clone(), p.req_per_min, p.err_rate),
+            None => (vec![], 0.0, 0.0),
+        };
+        out.push(AnnotatedLine {
+            file,
+            line,
+            tests,
+            endpoints,
+            req_per_min: req,
+            err_rate,
+            has_coverage: c.is_some(),
+            deleted: true,
+        });
+    }
+
+    out.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+    out
 }
 
 #[cfg(test)]
@@ -819,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn correlate_drops_deleted_line_hit() {
+    fn correlate_surfaces_deleted_line_hit() {
         let hunks = vec![hunk(
             "a.rs",
             "a.rs",
@@ -835,7 +919,10 @@ mod tests {
             tests: vec!["t1".into()],
         }];
         let out = correlate(&hunks, &cov, &[]);
-        assert!(!out.iter().any(|a| a.tests.contains(&"t1".into())));
+        // Deleted line 6 is surfaced with its coverage data and deleted=true.
+        let hit = out.iter().find(|a| a.line == 6 && a.deleted);
+        assert!(hit.is_some(), "deleted line 6 should be surfaced");
+        assert_eq!(hit.unwrap().tests, vec!["t1".to_string()]);
     }
 
     #[test]

@@ -34,18 +34,20 @@ pub fn split_repo(repo: &str) -> Option<(String, String)> {
 /// names, then production endpoints, then notes coverage without test names
 /// (Codecov v2 coverage arrays), and finally reports the absence of data.
 fn annotation_message(a: &correlator::AnnotatedLine) -> String {
+    let deleted_tag = if a.deleted { " [DELETED]" } else { "" };
     let msg = if !a.tests.is_empty() {
-        format!("Covered by test(s): {}", a.tests.join(", "))
+        format!("Covered by test(s): {}{}", a.tests.join(", "), deleted_tag)
     } else if !a.endpoints.is_empty() {
         format!(
-            "Production traffic on {} (~{} req/min)",
+            "Production traffic on {} (~{} req/min){}",
             a.endpoints.join(", "),
-            a.req_per_min.round() as i64
+            a.req_per_min.round() as i64,
+            deleted_tag
         )
     } else if a.has_coverage {
-        "Covered (test names unavailable from coverage provider)".to_string()
+        format!("Covered (test names unavailable from coverage provider){}", deleted_tag)
     } else {
-        "No coverage or production traffic data for this line".to_string()
+        format!("No coverage or production traffic data for this line{}", deleted_tag)
     };
     if msg.chars().count() > 400 {
         msg.chars().take(400).collect::<String>() + "..."
@@ -64,7 +66,7 @@ struct PullRequestRef {
     number: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct PullRequestHead {
     sha: String,
 }
@@ -73,6 +75,8 @@ struct PullRequestHead {
 struct PullRequest {
     number: u64,
     head: PullRequestHead,
+    #[serde(default)]
+    base: Option<PullRequestHead>,
 }
 
 #[derive(Deserialize)]
@@ -244,7 +248,7 @@ pub async fn webhook(
     // check_suite completed (CI finished) and pull_request opened/synchronize/
     // reopened (early annotation) so Lineage runs as soon as there is a head
     // SHA to analyze, not only after CI completes.
-    let (sha, pr_numbers): (String, Vec<u64>) = match event_type {
+    let (sha, base_sha, pr_numbers): (String, String, Vec<u64>) = match event_type {
         "check_suite" => {
             if parsed.action.as_deref() != Some("completed") {
                 return Ok(StatusCode::OK);
@@ -258,6 +262,7 @@ pub async fn webhook(
             }
             (
                 cs.head_sha.clone(),
+                String::new(),
                 cs.pull_requests.iter().map(|p| p.number).collect(),
             )
         }
@@ -270,7 +275,7 @@ pub async fn webhook(
                 Some(pr) => pr,
                 None => return Ok(StatusCode::OK),
             };
-            (pr.head.sha.clone(), vec![pr.number])
+            (pr.head.sha.clone(), pr.base.as_ref().map(|b| b.sha.clone()).unwrap_or_default(), vec![pr.number])
         }
         _ => return Ok(StatusCode::OK),
     };
@@ -295,9 +300,6 @@ pub async fn webhook(
         // Debounce force-pushes and base-SHA drift: skip only when this exact
         // (sha, base_sha) was already processed; otherwise (re)enqueue and
         // record/update the debounce row so stale SHA data is invalidated.
-        // base_sha is left empty here; the worker fetches it lazily via
-        // fetch_pr_base_sha so the webhook never blocks on GitHub API calls.
-        let base_sha = String::new();
         let should = storage
             .should_process(&key, &sha, &base_sha)
             .await
@@ -351,6 +353,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::from_env();
     let shared = Arc::new(storage::Storage::new(&config.database_url).await?);
     config.storage = Some(shared.clone());
+    // Prune orphaned SHA data older than 100 commits to prevent unbounded growth.
+    let _ = shared.prune_old_shas(100).await;
     let config_for_worker = config.clone();
     let app = Router::new()
         .route("/webhook", post(webhook))
@@ -666,6 +670,7 @@ mod tests {
             req_per_min: 100.0,
             err_rate: 0.0,
             has_coverage: true,
+            deleted: false,
         };
         assert_eq!(annotation_message(&a), "Covered by test(s): t1");
     }
@@ -680,6 +685,7 @@ mod tests {
             req_per_min: 12.5,
             err_rate: 0.0,
             has_coverage: false,
+            deleted: false,
         };
         assert_eq!(
             annotation_message(&a),
@@ -697,6 +703,7 @@ mod tests {
             req_per_min: 0.0,
             err_rate: 0.0,
             has_coverage: true,
+            deleted: false,
         };
         assert_eq!(
             annotation_message(&a),
@@ -714,6 +721,7 @@ mod tests {
             req_per_min: 0.0,
             err_rate: 0.0,
             has_coverage: false,
+            deleted: false,
         };
         assert_eq!(
             annotation_message(&a),
@@ -731,6 +739,7 @@ mod tests {
             req_per_min: 0.0,
             err_rate: 0.0,
             has_coverage: true,
+            deleted: false,
         };
         let msg = annotation_message(&a);
         assert!(msg.chars().count() <= 403);
