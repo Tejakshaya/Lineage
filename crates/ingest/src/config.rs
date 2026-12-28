@@ -117,7 +117,10 @@ impl Config {
             installation_id: Some("123".into()),
             github_token: Some("test-github-token".into()),
             prometheus_url: Some("http://test-prometheus".into()),
-            prometheus_query: Some("rate(http_requests_total[5m])".into()),
+            prometheus_query: Some(
+                "# requires custom file/line labels; virtually no production setup emits these"
+                    .into(),
+            ),
             codecov_url: Some("http://test-codecov".into()),
             codecov_token: Some("test-codecov-token".into()),
             github_client: timed_github_client(),

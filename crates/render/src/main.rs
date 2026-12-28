@@ -71,19 +71,23 @@ async fn handler(
 
     let stream = async_stream::stream! {
         let _guard = CancelOnDrop(cancel);
-        let mut last_count: usize = 0;
+        let mut sent: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
             tokio::select! {
                 _ = interval.tick() => {
                     let rows = storage.get_lines(&sha).await.unwrap_or_default();
-                    if rows.len() != last_count {
-                        for r in &rows {
+                    let mut new_count = 0;
+                    for r in &rows {
+                        let key = (r.file.clone(), r.line);
+                        if !sent.contains(&key) {
                             let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
                             yield Ok(Event::default().data(json.to_string()));
+                            sent.insert(key);
+                            new_count += 1;
                         }
-                        last_count = rows.len();
-                    } else {
+                    }
+                    if new_count == 0 {
                         yield Ok(Event::default().comment("keep-alive"));
                     }
                 }
