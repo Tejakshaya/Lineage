@@ -27,7 +27,8 @@
 Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against per-test coverage (via `cargo test --no-run` + `llvm-cov export` per test in CI), and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
-- request rate and error rate per line (requires custom Prometheus instrumentation emitting file/line labels; optional and not functional without it)
+
+Production traffic (request rate and error rate per line) requires custom Prometheus instrumentation emitting file/line labels — virtually no production setup emits these labels (cardinality explosion would melt Prometheus). Without building that pipeline first, production traffic annotations return empty data.
 
 It essententially runs as two services:
 
@@ -37,11 +38,11 @@ It essententially runs as two services:
 ## Why
 
 Personally I think code review today is blind to impact...
-A reviewer sees *what* changed but not *what breaks* if it's wrong or *how hot* that path is in production. 
+A reviewer sees *what* changed but not *what breaks* if it's wrong.
 Lineage closes that gap:
 
 - a change touching a line covered by 3 tests gets different scrutiny than a dead branch
-- deleted lines that still carry traffic surface as risk before merge (coverage data always; prod traffic requires custom instrumentation)
+- deleted lines that still carry coverage surface as risk before merge (production traffic requires custom Prometheus instrumentation; without it, only coverage is shown)
 - rename-only hunks and multi-file diffs are handled correctly, so annotations never silently land on the wrong file
 - base SHA keying means coverage/prod data stays consistent even across force-pushes and rebase (webhook passes PR base SHA; worker uses it for diff translation)
 
@@ -85,10 +86,10 @@ Illustrative output (the actual payload is SSE JSON plus a GitHub Check Run with
 
 ```
 @@ -42,6 +42,8 @@ fn handle_request(...) {
- 42  ctx  fn handle_request(...) {                    [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
- 43 +new  let validated = validate(input);            [tests: 2] [endpoints: GET /api/users]  842 req/min  0.1% err
- 44 +new  if !validated { return Err(...); }          [tests: 1] [endpoints: GET /api/users]  842 req/min  0.1% err
- 45  ctx  process(validated)                          [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
+ 42  ctx  fn handle_request(...) {                    [tests: 4]
+ 43 +new  let validated = validate(input);            [tests: 2]
+ 44 +new  if !validated { return Err(...); }          [tests: 1]
+ 45  ctx  process(validated)                          [tests: 4]
 ```
 
 Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream. Lineage does not modify the PR diff view itself — annotations appear in the Check Run's "Files changed" tab and via the SSE stream. Production traffic numbers require your own Prometheus instrumentation; otherwise they are empty.
@@ -137,7 +138,7 @@ export GITHUB_TOKEN="ghp_..."                      # alternative to GitHub App
 # export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
 # Optional production telemetry (Prometheus):
 # export PROMETHEUS_URL="http://prometheus:9090"
-# export PROMETHEUS_QUERY="sum by (file, line) (rate(http_requests_total[5m]))"  # requires custom file/line labels
+# export PROMETHEUS_QUERY="sum by (file, line) (rate(http_requests_total[5m]))"  # requires custom file/line labels; virtually no production setup emits these
 ```
 
 > use a persistent path for `DATABASE_URL` in production (not `/tmp`).
@@ -188,8 +189,8 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `PRIVATE_KEY` | ingest | GitHub App private key (stored as zero-on-drop `SecretString`) |
 | `APP_ID` | ingest | GitHub App id |
 | `INSTALLATION_ID` | ingest | Installation id of the App on the target repo (required, otherwise jobs silently no-op) |
-| `PROMETHEUS_URL` | ingest | Prometheus base URL (optional; only works if your metrics emit file/line labels, which most setups do not) |
-| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional; requires custom file/line labels) |
+| `PROMETHEUS_URL` | ingest | Prometheus base URL (optional; only works if your metrics emit file/line labels on HTTP requests, which virtually no production setup does) |
+| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional; requires custom file/line label instrumentation) |
 | `CODECOV_URL` | ingest | Codecov base URL (optional, legacy — replaced by Tier 3 Action) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional, legacy — replaced by Tier 3 Action) |
 | `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |
