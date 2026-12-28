@@ -129,7 +129,9 @@ impl Config {
 
     pub fn has_github_credentials(&self) -> bool {
         self.github_token.is_some()
-            || (self.app_id.is_some() && self.private_key.is_some() && self.installation_id.is_some())
+            || (self.app_id.is_some()
+                && self.private_key.is_some()
+                && self.installation_id.is_some())
     }
 
     pub fn has_prometheus(&self) -> bool {

@@ -858,6 +858,52 @@ mod e2e_tests {
         assert!(r2.tests.is_empty());
     }
     #[tokio::test]
+    async fn full_pipeline_webhook_to_storage_to_sse() {
+        // Simulates the full data flow: webhook enqueues a job, worker output
+        // (per-test coverage) is stored, and the SSE endpoint can read it back.
+        let (storage, _url) = test_storage().await;
+        let mut config = Config::for_test();
+        config.storage = Some(storage.clone());
+
+        // 1. Webhook enqueues a job for a PR head SHA.
+        let body = r#"{"action":"opened","repository":{"full_name":"owner/repo"},"pull_request":{"number":7,"head":{"sha":"prheadsha"}}}"#;
+        let sig = compute_signature("test-webhook-secret", body);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-hub-signature-256", sig.parse().unwrap());
+        headers.insert("x-github-event", "pull_request".parse().unwrap());
+
+        let result = webhook(State(config.clone()), headers, body.to_string()).await;
+        assert_eq!(result, Ok(StatusCode::OK));
+
+        // Job should be enqueued.
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE pr_key='owner/repo/7' AND sha='prheadsha'",
+        )
+        .fetch_one(&storage.pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+
+        // 2. Simulate worker output: POST per-test coverage (as the Action does).
+        let cov_body = r#"{"changed":[{"file":"src/lib.rs","line":5,"tests":["t1","t2"]},{"file":"src/lib.rs","line":6,"tests":[]}]}"#;
+        let cov_result = coverage(
+            State(config),
+            Query(CoverageQuery {
+                sha: Some("prheadsha".to_string()),
+            }),
+            cov_body.to_string(),
+        )
+        .await;
+        assert_eq!(cov_result, Ok(StatusCode::OK));
+
+        // 3. Verify SSE data source (storage) has the lines.
+        let rows = storage.get_lines("prheadsha").await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let r = rows.iter().find(|r| r.line == 5).unwrap();
+        assert_eq!(r.tests, vec!["t1".to_string(), "t2".to_string()]);
+    }
+
+    #[tokio::test]
     async fn pull_request_opened_enqueues_job_e2e() {
         let (storage, _url) = test_storage().await;
         let mut config = Config::for_test();
