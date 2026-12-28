@@ -367,34 +367,36 @@ fn unquote_git_path(s: &str) -> String {
 /// Parse the body of a single hunk, producing an old→new line map.
 /// `old_to_new[i]` is the new line for old line `old_start + i`, or None if deleted.
 ///
-/// Replacements pair a deletion run with the following addition run positionally.
-/// An addition run immediately before a deletion run is an insertion, not part of
-/// the replacement, so it is flushed before the deletion run starts. Unpaired
-/// deletions remain `None`; extra additions are insertions with no old line.
+/// Removals and additions are aligned with an LCS pass over their content: equal
+/// content lines are paired; unmatched removals stay `None` and unmatched
+/// additions become insertions. An addition run immediately before a removal run
+/// is flushed as insertions before the removal run starts.
 fn parse_hunk_body(
     lines: &mut std::iter::Peekable<std::str::Lines<'_>>,
     old_count: usize,
     new_count: usize,
     new_start: usize,
 ) -> Vec<Option<usize>> {
-    let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(old_count);
-    let mut new_line = new_start;
+    enum Entry {
+        Ctx,
+        Del(String),
+        Add(String),
+    }
+
+    // Collect hunk body entries.
+    let mut entries: Vec<Entry> = Vec::new();
     let mut remaining_old = old_count;
     let mut remaining_new = new_count;
-
-    let mut pending_removals: Vec<usize> = Vec::new();
-    let mut pending_adds: Vec<usize> = Vec::new();
-
     loop {
         let kind = match lines
             .peek()
             .map(|line| line.trim_end_matches('\r').as_bytes().first().copied())
         {
-            Some(Some(b' ')) => Run::Context,
-            Some(Some(b'-')) => Run::Removal,
-            Some(Some(b'+')) => Run::Addition,
+            Some(Some(b' ')) => 0u8,
+            Some(Some(b'-')) => 1u8,
+            Some(Some(b'+')) => 2u8,
             Some(Some(b'\\')) => {
-                lines.next(); // "\ No newline at end of file"
+                lines.next();
                 continue;
             }
             Some(None) => {
@@ -404,53 +406,36 @@ fn parse_hunk_body(
             Some(Some(_)) | None => break,
         };
 
-        lines.next().unwrap();
-
+        let raw = lines.next().unwrap().trim_end_matches('\r').to_string();
+        let content = if raw.len() > 1 {
+            raw[1..].to_string()
+        } else {
+            String::new()
+        };
         match kind {
-            Run::Context => {
-                let paired = pending_removals.len().min(pending_adds.len());
-                for (i, pos) in pending_removals.iter().take(paired).enumerate() {
-                    old_to_new[*pos] = Some(pending_adds[i]);
-                }
-                for pos in pending_removals.iter().skip(paired) {
-                    old_to_new[*pos] = None;
-                }
-                pending_removals.clear();
-                pending_adds.clear();
-
+            0 => {
                 if remaining_old == 0 || remaining_new == 0 {
                     break;
                 }
-                old_to_new.push(Some(new_line));
-                new_line += 1;
+                entries.push(Entry::Ctx);
                 remaining_old -= 1;
                 remaining_new -= 1;
             }
-            Run::Removal => {
-                // Additions before this deletion are insertions, not a replacement.
-                pending_adds.clear();
+            1 => {
                 if remaining_old == 0 {
                     break;
                 }
-                pending_removals.push(old_to_new.len());
-                old_to_new.push(None);
+                entries.push(Entry::Del(content));
                 remaining_old -= 1;
             }
-            Run::Addition => {
+            2 => {
                 if remaining_new == 0 {
                     break;
                 }
-                if let Some(pos) = pending_removals.first().copied() {
-                    old_to_new[pos] = Some(new_line);
-                    pending_removals.remove(0);
-                    new_line += 1;
-                    remaining_new -= 1;
-                } else {
-                    pending_adds.push(new_line);
-                    new_line += 1;
-                    remaining_new -= 1;
-                }
+                entries.push(Entry::Add(content));
+                remaining_new -= 1;
             }
+            _ => break,
         }
 
         if remaining_old == 0 && remaining_new == 0 {
@@ -458,20 +443,94 @@ fn parse_hunk_body(
         }
     }
 
-    let paired = pending_removals.len().min(pending_adds.len());
-    for (i, pos) in pending_removals.iter().take(paired).enumerate() {
-        old_to_new[*pos] = Some(pending_adds[i]);
+    // Build old_to_new.
+    let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(old_count);
+    let mut new_line = new_start;
+
+    // Buffers for current replacement block.
+    let mut removals: Vec<(usize, String)> = Vec::new(); // (index in old_to_new, content)
+    let mut additions: Vec<(usize, String)> = Vec::new(); // (new line number, content)
+
+    fn flush_block(
+        old_to_new: &mut [Option<usize>],
+        removals: &mut Vec<(usize, String)>,
+        additions: &mut Vec<(usize, String)>,
+    ) {
+        if removals.is_empty() && additions.is_empty() {
+            return;
+        }
+        // LCS between removal contents and addition contents.
+        let n = removals.len();
+        let m = additions.len();
+        // dp[i][j] = LCS length of removals[i..] and additions[j..]
+        let mut dp = vec![vec![0usize; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                if removals[i].1 == additions[j].1 {
+                    dp[i][j] = 1 + dp[i + 1][j + 1];
+                } else {
+                    dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+                }
+            }
+        }
+        // Walk to pair matched lines.
+        let mut i = 0;
+        let mut j = 0;
+        while i < n && j < m {
+            if removals[i].1 == additions[j].1 {
+                old_to_new[removals[i].0] = Some(additions[j].0);
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                // try positional pairing with remaining additions
+                if j < m {
+                    old_to_new[removals[i].0] = Some(additions[j].0);
+                    i += 1;
+                    j += 1;
+                } else {
+                    old_to_new[removals[i].0] = None;
+                    i += 1;
+                }
+            } else {
+                j += 1;
+            }
+        }
+        for k in i..n {
+            old_to_new[removals[k].0] = None;
+        }
+        removals.clear();
+        additions.clear();
     }
-    for pos in pending_removals.iter().skip(paired) {
-        old_to_new[*pos] = None;
+
+    for e in entries {
+        match e {
+            Entry::Ctx => {
+                // flush any pending replacement block
+                flush_block(&mut old_to_new, &mut removals, &mut additions);
+                old_to_new.push(Some(new_line));
+                new_line += 1;
+            }
+            Entry::Del(content) => {
+                // additions before this deletion are insertions
+                if !additions.is_empty() {
+                    flush_block(&mut old_to_new, &mut removals, &mut additions);
+                    // additions that were flushed already cleared; but they were insertions with no removals -> nothing to map, fine
+                }
+                let idx = old_to_new.len();
+                old_to_new.push(None);
+                removals.push((idx, content));
+            }
+            Entry::Add(content) => {
+                additions.push((new_line, content));
+                new_line += 1;
+            }
+        }
     }
+    flush_block(&mut old_to_new, &mut removals, &mut additions);
 
     old_to_new
 }
 
-#[derive(Clone, Copy)]
-enum Run {
-    Context,
-    Removal,
-    Addition,
-}
+
+
+
