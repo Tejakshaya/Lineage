@@ -45,9 +45,15 @@ fn annotation_message(a: &correlator::AnnotatedLine) -> String {
             deleted_tag
         )
     } else if a.has_coverage {
-        format!("Covered (test names unavailable from coverage provider){}", deleted_tag)
+        format!(
+            "Covered (test names unavailable from coverage provider){}",
+            deleted_tag
+        )
     } else {
-        format!("No coverage or production traffic data for this line{}", deleted_tag)
+        format!(
+            "No coverage or production traffic data for this line{}",
+            deleted_tag
+        )
     };
     if msg.chars().count() > 400 {
         msg.chars().take(400).collect::<String>() + "..."
@@ -275,7 +281,11 @@ pub async fn webhook(
                 Some(pr) => pr,
                 None => return Ok(StatusCode::OK),
             };
-            (pr.head.sha.clone(), pr.base.as_ref().map(|b| b.sha.clone()).unwrap_or_default(), vec![pr.number])
+            (
+                pr.head.sha.clone(),
+                pr.base.as_ref().map(|b| b.sha.clone()).unwrap_or_default(),
+                vec![pr.number],
+            )
         }
         _ => return Ok(StatusCode::OK),
     };

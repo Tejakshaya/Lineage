@@ -251,8 +251,12 @@ pub fn correlate(
             for (idx, mapped) in h.old_to_new.iter().enumerate() {
                 if mapped.is_none() {
                     let old_line = h.old_start + idx;
-                    let has_cov = coverage.iter().any(|c| c.file == h.old_file && c.line == old_line);
-                    let has_prod = prod.iter().any(|p| p.file == h.old_file && p.line == old_line);
+                    let has_cov = coverage
+                        .iter()
+                        .any(|c| c.file == h.old_file && c.line == old_line);
+                    let has_prod = prod
+                        .iter()
+                        .any(|p| p.file == h.old_file && p.line == old_line);
                     if has_cov || has_prod {
                         deleted_keys.insert((h.old_file.clone(), old_line));
                     }
