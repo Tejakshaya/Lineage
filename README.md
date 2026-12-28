@@ -41,9 +41,9 @@ A reviewer sees *what* changed but not *what breaks* if it's wrong or *how hot* 
 Lineage closes that gap:
 
 - a change touching a line covered by 3 tests gets different scrutiny than a dead branch
-- deleted lines that still carry traffic surface as risk before merge (requires custom instrumentation)
+- deleted lines that still carry traffic surface as risk before merge (coverage data always; prod traffic requires custom instrumentation)
 - rename-only hunks and multi-file diffs are handled correctly, so annotations never silently land on the wrong file
-- base SHA keying means coverage/prod data stays consistent even across force-pushes and rebase
+- base SHA keying means coverage/prod data stays consistent even across force-pushes and rebase (webhook passes PR base SHA; worker uses it for diff translation)
 
 ## Architecture
 <img width="1422" height="1369" alt="760581817-ec4fdd00-ddca-48b2-b0f7-87c8feb6fd24" src="https://github.com/user-attachments/assets/8f903560-4008-4381-9674-3ba9718e343b" />
@@ -255,7 +255,7 @@ Runs both ingest and render in one container (`ingest & render & wait`). Splitti
 - persistent DB volume (move off `/tmp`, fix world-writable)
 - broader language support beyond Go/Python
 - real diff alignment (Myers) to replace positional replacement heuristic
-- integration/e2e tests for worker + webhook + SSE flow (currently zero)
+- integration/e2e tests for worker + webhook + SSE flow (handler-level integration tests exist; full HTTP-level e2e remaining)
 
 ## Troubleshooting
 
