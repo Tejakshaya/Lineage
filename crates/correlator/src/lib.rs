@@ -76,8 +76,14 @@ pub fn translate_line(hunks: &[DiffHunk], file: &str, old_line: usize) -> Option
     let mut offset: i64 = 0;
     for h in relevant {
         if h.old_count == 0 && h.new_count == 0 && h.old_file != h.new_file {
-            // synthetic hunk for a pure rename: content is unchanged, so lines map
-            // by identity but still respect accumulated offset from prior hunks.
+            // Pure rename: content is unchanged, lines map by identity (plus
+            // accumulated offset from prior hunks). We can't validate against
+            // the file's actual line count here (no file content access), so
+            // we rely on callers only passing real line numbers from
+            // coverage/prod data.
+            if old_line == 0 {
+                return None;
+            }
             let new = old_line as i64 + offset;
             if new < 0 {
                 return None;
@@ -187,46 +193,6 @@ pub fn correlate(
             if p.err_rate > entry.err_rate {
                 entry.err_rate = p.err_rate;
             }
-        }
-    }
-
-    // collect all keys: only lines within hunk new-line ranges
-    let mut hunk_lines: BTreeSet<(String, usize)> = BTreeSet::new();
-    let mut pure_rename_files: BTreeSet<String> = BTreeSet::new();
-    for h in hunks {
-        if h.old_count == 0
-            && h.new_count == 0
-            && !h.old_file.is_empty()
-            && h.old_file != h.new_file
-        {
-            pure_rename_files.insert(h.new_file.clone());
-        }
-        for l in h.new_start..(h.new_start + h.new_count) {
-            hunk_lines.insert((h.new_file.clone(), l));
-        }
-    }
-    let mut keys: BTreeSet<(String, usize)> = BTreeSet::new();
-    if hunk_lines.is_empty() {
-        // pure rename or no hunks: include all translated entries
-        for k in cov_map.keys() {
-            keys.insert(k.clone());
-        }
-        for k in prod_map.keys() {
-            keys.insert(k.clone());
-        }
-    } else {
-        for k in cov_map.keys() {
-            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
-                keys.insert(k.clone());
-            }
-        }
-        for k in prod_map.keys() {
-            if hunk_lines.contains(k) || pure_rename_files.contains(&k.0) {
-                keys.insert(k.clone());
-            }
-        }
-        for k in &hunk_lines {
-            keys.insert(k.clone());
         }
     }
 

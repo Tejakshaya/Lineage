@@ -364,7 +364,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = Arc::new(storage::Storage::new(&config.database_url).await?);
     config.storage = Some(shared.clone());
     // Prune orphaned SHA data older than 100 commits to prevent unbounded growth.
-    let _ = shared.prune_old_shas(100).await;
+    if let Err(e) = shared.prune_old_shas(100).await {
+        tracing::warn!("prune_old_shas failed: {e}");
+    }
     let config_for_worker = config.clone();
     let app = Router::new()
         .route("/webhook", post(webhook))
@@ -594,6 +596,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         });
     }
+
+    // Periodic pruning task: remove orphaned SHA data older than 100 commits.
+    let prune_storage = shared.clone();
+    let prune_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            if prune_shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = prune_storage.prune_old_shas(100).await {
+                tracing::warn!("periodic prune_old_shas failed: {e}");
+            }
+        }
+    });
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     let listener = tokio::net::TcpListener::bind(addr).await?;

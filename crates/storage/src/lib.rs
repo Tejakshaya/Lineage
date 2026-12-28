@@ -267,11 +267,11 @@ impl Storage {
               base_sha = excluded.base_sha,
               repo = excluded.repo,
               pr_number = excluded.pr_number,
-              status = 'pending',
-              attempts = 0,
+              status = CASE WHEN jobs.status = 'dead_letter' THEN 'dead_letter' ELSE 'pending' END,
+              attempts = CASE WHEN jobs.status = 'dead_letter' THEN jobs.attempts ELSE 0 END,
               next_run_at = excluded.next_run_at,
               created_at = excluded.created_at,
-              error = NULL",
+              error = CASE WHEN jobs.status = 'dead_letter' THEN jobs.error ELSE NULL END",
         )
         .bind(pr_key)
         .bind(sha)
@@ -568,9 +568,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enqueue_job_resets_dead_letter() {
-        // Re-enqueueing a dead_letter job (same pr_key, sha) must reset it to
-        // pending so transient failures are not permanently stuck.
+    async fn enqueue_job_preserves_dead_letter() {
+        // Re-enqueueing a dead_letter job (same pr_key, sha) must NOT reset it
+        // to pending, so operators can permanently mark a job as "give up".
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
@@ -600,7 +600,7 @@ mod tests {
                 .unwrap();
         assert_eq!(status, "dead_letter");
 
-        // Re-enqueue should reset it to pending.
+        // Re-enqueue should NOT reset dead_letter to pending.
         s.enqueue_job("k", "abc", "base2", "owner/repo", 1)
             .await
             .unwrap();
@@ -609,12 +609,13 @@ mod tests {
                 .fetch_one(&s.pool)
                 .await
                 .unwrap();
-        assert_eq!(status, "pending");
-        let attempts: i64 =
-            sqlx::query_scalar("SELECT attempts FROM jobs WHERE pr_key='k' AND sha='abc'")
+        assert_eq!(status, "dead_letter");
+        // base_sha is still updated even for dead_letter jobs.
+        let base: String =
+            sqlx::query_scalar("SELECT base_sha FROM jobs WHERE pr_key='k' AND sha='abc'")
                 .fetch_one(&s.pool)
                 .await
                 .unwrap();
-        assert_eq!(attempts, 0);
+        assert_eq!(base, "base2");
     }
 }
