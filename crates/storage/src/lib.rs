@@ -464,6 +464,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prune_old_shas_removes_oldest() {
+        let f = NamedTempFile::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", f.path().display());
+        let s = Storage::new(&url).await.unwrap();
+        for sha in ["aaa", "bbb", "ccc", "ddd"] {
+            s.insert_line(sha, "a.rs", 1, &["t".to_string()], &[], 1.0, 0.0)
+                .await
+                .unwrap();
+        }
+        let deleted = s.prune_old_shas(2).await.unwrap();
+        assert!(deleted > 0);
+        // Only 2 most recent SHAs should remain.
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT sha FROM lines")
+            .fetch_all(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
     async fn cache_works() {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
