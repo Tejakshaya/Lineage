@@ -24,7 +24,7 @@
 
 ## What it is
 
-Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against two data sources -- **test coverage** (via `cargo llvm-cov --per-test` in CI) and **production telemetry** (optional, via Prometheus) -- and emits annotated lines via SSE JSON events and a GitHub Check Run:
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against test coverage (via `cargo llvm-cov --per-test` in CI) and optionally production telemetry (via Prometheus), and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
 - which production endpoints hit it
@@ -138,7 +138,7 @@ export GITHUB_TOKEN="ghp_..."                      # alternative to GitHub App
 # export PRIVATE_KEY="$(cat /path/to/app-private-key.pem)"
 # Optional production telemetry (Prometheus):
 # export PROMETHEUS_URL="http://prometheus:9090"
-# export PROMETHEUS_QUERY="sum by (file, line) (rate(http_requests_total[5m]))"
+# export PROMETHEUS_QUERY="sum by (file, line) (rate(http_requests_total[5m]))"  # requires custom file/line labels
 ```
 
 > use a persistent path for `DATABASE_URL` in production (not `/tmp`).

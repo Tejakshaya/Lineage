@@ -457,10 +457,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     config_for_worker.github_client.as_ref(),
                                     config_for_worker.rate_limit_tracker.as_ref(),
                                     config_for_worker.prometheus_url.as_deref().unwrap_or(""),
-                                    config_for_worker
-                                        .prometheus_query
-                                        .as_deref()
-                                        .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"),
+                                        config_for_worker
+                                            .prometheus_query
+                                            .as_deref()
+                                            .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"), // requires custom file/line labels
                                 )
                                 .await
                                 .map_err(|e| e.to_string())?
