@@ -24,15 +24,14 @@
 
 ## What it is
 
-Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against test coverage (via `cargo llvm-cov --per-test` in CI) and optionally production telemetry (via Prometheus), and emits annotated lines via SSE JSON events and a GitHub Check Run:
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against test coverage (via `cargo llvm-cov --per-test` in CI), and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
-- which production endpoints hit it
-- request rate and error rate per line
+- request rate and error rate per line (requires custom instrumentation emitting file/line labels)
 
 It essententially runs as two services:
 
-- **ingest** — receives GitHub webhooks, queues jobs, fetches coverage + prod metrics, translates base SHA line numbers to head SHA line numbers and stores results in SQLite
+- **ingest** — receives GitHub webhooks, queues jobs, fetches coverage, translates base SHA line numbers to head SHA line numbers and stores results in SQLite
 - **render** — serves an SSE stream of annotated lines for a given commit SHA
 
 ## Why
@@ -41,8 +40,8 @@ Personally I think code review today is blind to impact...
 A reviewer sees *what* changed but not *what breaks* if it's wrong or *how hot* that path is in production. 
 Lineage closes that gap:
 
-- a change touching a line covered by 3 tests and serving 12k req/min gets different scrutiny than a dead branch
-- deleted lines that still carry prod traffic surface as risk before merge
+- a change touching a line covered by 3 tests gets different scrutiny than a dead branch
+- deleted lines that still carry traffic surface as risk before merge (requires custom instrumentation)
 - rename-only hunks and multi-file diffs are handled correctly, so annotations never silently land on the wrong file
 - base SHA keying means coverage/prod data stays consistent even across force-pushes and rebase
 
@@ -189,8 +188,8 @@ curl -N -H "Authorization: Bearer $SSE_TOKEN" \
 | `PRIVATE_KEY` | ingest | GitHub App private key (stored as zero-on-drop `SecretString`) |
 | `APP_ID` | ingest | GitHub App id |
 | `INSTALLATION_ID` | ingest | Installation id of the App on the target repo (required, otherwise jobs silently no-op) |
-| `PROMETHEUS_URL` | ingest | Prometheus base URL (optional) |
-| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional; requires high-cardinality file/line labels in your metrics, which most setups do not emit) |
+| `PROMETHEUS_URL` | ingest | Prometheus base URL (optional; only works if your metrics emit file/line labels, which most setups do not) |
+| `PROMETHEUS_QUERY` | ingest | PromQL query for line traffic (optional; requires custom file/line labels) |
 | `CODECOV_URL` | ingest | Codecov base URL (optional, legacy — replaced by Tier 3 Action) |
 | `CODECOV_TOKEN` | ingest | Codecov API token (optional, legacy — replaced by Tier 3 Action) |
 | `INGEST_URL` | ingest | Base URL of the ingest service (used by the GitHub Action to POST coverage JSON; optional) |

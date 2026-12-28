@@ -460,7 +460,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         config_for_worker
                                             .prometheus_query
                                             .as_deref()
-                                            .unwrap_or("sum by (file, line) (rate(http_requests_total[5m]))"), // requires custom file/line labels
+                                            .unwrap_or(""), // requires custom file/line labels in your metrics
                                 )
                                 .await
                                 .map_err(|e| e.to_string())?
