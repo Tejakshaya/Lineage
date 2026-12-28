@@ -68,43 +68,68 @@ impl Storage {
             .execute(&mut *tx)
             .await?;
 
-            sqlx::query("DELETE FROM line_tests WHERE sha = ? AND file = ? AND line = ?")
-                .bind(sha)
-                .bind(file)
-                .bind(line)
-                .execute(&mut *tx)
-                .await?;
-            for t in tests {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)",
-                )
-                .bind(sha)
-                .bind(file)
-                .bind(line)
-                .bind(t)
-                .execute(&mut *tx)
-                .await?;
-            }
-
-            sqlx::query("DELETE FROM line_endpoints WHERE sha = ? AND file = ? AND line = ?")
-                .bind(sha)
-                .bind(file)
-                .bind(line)
-                .execute(&mut *tx)
-                .await?;
-            for e in endpoints {
-                sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
+            // Merge test names: insert new tests without deleting existing ones.
+            // This prevents the worker (which may have different or empty
+            // coverage) from overwriting per-test data already stored by
+            // the CI Action, and vice versa.
+            if !tests.is_empty() {
+                for t in tests {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO line_tests (sha, file, line, test_name) VALUES (?, ?, ?, ?)",
+                    )
                     .bind(sha)
                     .bind(file)
                     .bind(line)
-                    .bind(e)
+                    .bind(t)
                     .execute(&mut *tx)
                     .await?;
+                }
+            }
+
+            if !endpoints.is_empty() {
+                for e in endpoints {
+                    sqlx::query("INSERT OR IGNORE INTO line_endpoints (sha, file, line, endpoint) VALUES (?, ?, ?, ?)")
+                        .bind(sha)
+                        .bind(file)
+                        .bind(line)
+                        .bind(e)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
         }
         tx.commit().await?;
         self.cache.invalidate(sha);
         Ok(())
+    }
+
+    #[tracing::instrument(skip(self))]
+    pub async fn prune_old_shas(&self, keep: usize) -> Result<u64, sqlx::Error> {
+        // Delete lines for all but the most recent `keep` distinct SHAs.
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT DISTINCT sha FROM lines ORDER BY sha DESC LIMIT -1 OFFSET ?",
+        )
+        .bind(keep as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut deleted = 0u64;
+        for (sha,) in &rows {
+            let r = sqlx::query("DELETE FROM lines WHERE sha = ?")
+                .bind(sha)
+                .execute(&self.pool)
+                .await?;
+            sqlx::query("DELETE FROM line_tests WHERE sha = ?")
+                .bind(sha)
+                .execute(&self.pool)
+                .await?;
+            sqlx::query("DELETE FROM line_endpoints WHERE sha = ?")
+                .bind(sha)
+                .execute(&self.pool)
+                .await?;
+            deleted += r.rows_affected();
+        }
+        self.cache.invalidate_all();
+        Ok(deleted)
     }
 
     #[tracing::instrument(skip(self))]
@@ -134,16 +159,18 @@ impl Storage {
 
         let mut out = Vec::new();
         for (file, line, req_per_min, err_rate, tests_str, endpoints_str) in rows {
-            let tests: Vec<String> = tests_str
+            let mut tests: Vec<String> = tests_str
                 .split(',')
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .collect();
-            let endpoints: Vec<String> = endpoints_str
+            tests.sort();
+            let mut endpoints: Vec<String> = endpoints_str
                 .split(',')
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .collect();
+            endpoints.sort();
             out.push(LineRecord {
                 file,
                 line,
@@ -402,7 +429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insert_line_replaces_test_and_endpoint_children() {
+    async fn insert_line_merges_test_and_endpoint_children() {
         let f = NamedTempFile::new().unwrap();
         let url = format!("sqlite://{}?mode=rwc", f.path().display());
         let s = Storage::new(&url).await.unwrap();
@@ -430,8 +457,9 @@ mod tests {
         .unwrap();
         let rows = s.get_lines("abc").await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].tests, vec!["t2".to_string()]);
-        assert_eq!(rows[0].endpoints, vec!["/new".to_string()]);
+        // Tests and endpoints are merged, not replaced.
+        assert_eq!(rows[0].tests, vec!["t1".to_string(), "t2".to_string()]);
+        assert_eq!(rows[0].endpoints, vec!["/new".to_string(), "/old".to_string()]);
         assert!((rows[0].req_per_min - 2.0).abs() < 1e-9);
     }
 
