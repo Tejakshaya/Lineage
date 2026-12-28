@@ -1,6 +1,6 @@
 # Lineage
 
-> Annotate pull request diffs with the tests that cover each line and the production traffic that hits it. Reviewers see the impact and not just the changes
+> Annotate pull request diffs with the tests that cover each line. Reviewers see the impact and not just the changes
 
 ---
 
@@ -24,10 +24,10 @@
 
 ## What it is
 
-Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against test coverage (via `cargo llvm-cov --per-test` in CI), and emits annotated lines via SSE JSON events and a GitHub Check Run:
+Lineage is a Rust workspace that takes a GitHub pull request, correlates the diff against per-test coverage (via `cargo test --no-run` + `llvm-cov export` per test in CI), and emits annotated lines via SSE JSON events and a GitHub Check Run:
 
 - which tests exercise it
-- request rate and error rate per line (requires custom instrumentation emitting file/line labels)
+- request rate and error rate per line (requires custom Prometheus instrumentation emitting file/line labels; optional and not functional without it)
 
 It essententially runs as two services:
 
@@ -52,7 +52,7 @@ Invariants:
 
 - a single shared `Arc<Storage>` pool is created once in `main()` (connect + migrate) and reused everywhere — never `Storage::new()` in hot loops
 - `should_process(&key, &sha, &base_sha)` gates enqueue; skips only when same `(sha, base_sha)` already processed
-- `CoverageEntry.line` / `ProdHit.line` are keyed to **base** commit SHA; `translate_line` converts to head SHA
+- `CoverageEntry.line` / `ProdHit.line` are documented as keyed to **base** commit SHA; `translate_line` converts to head SHA. This contract is not enforced at runtime — if coverage/prod data is keyed to head SHA, translations will be silently wrong.
 - SQLite uses WAL + `busy_timeout=5000` for concurrent readers/writers
 
 ## Repository layout
@@ -91,7 +91,7 @@ Illustrative output (the actual payload is SSE JSON plus a GitHub Check Run with
  45  ctx  process(validated)                          [tests: 4] [endpoints: GET /api/users]  842 req/min  0.1% err
 ```
 
-Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream. Lineage does not modify the PR diff view itself — annotations appear in the Check Run's "Files changed" tab and via the SSE stream.
+Reviewers see results via the GitHub Check Run posted on the PR and the `/events` SSE stream. Lineage does not modify the PR diff view itself — annotations appear in the Check Run's "Files changed" tab and via the SSE stream. Production traffic numbers require your own Prometheus instrumentation; otherwise they are empty.
 
 ## Quickstart (local)
 
@@ -99,7 +99,7 @@ Reviewers see results via the GitHub Check Run posted on the PR and the `/events
 
 - Rust 1.75+ (`rustup install stable`)
 - SQLite 3.35+ (for `ALTER TABLE ... DROP COLUMN` in migration 0006)
-- A GitHub App (app id + private key) for installation tokens
+- (Optional) A GitHub App (app id + private key) for installation tokens — alternatively set `GITHUB_TOKEN` for zero-config mode
 - (Optional) `cargo-watch` for dev
 
 Verify:
