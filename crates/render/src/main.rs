@@ -6,7 +6,9 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
+use std::collections::hash_map::DefaultHasher;
 use std::convert::Infallible;
+use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use storage::Storage;
@@ -71,7 +73,12 @@ async fn handler(
 
     let stream = async_stream::stream! {
         let _guard = CancelOnDrop(cancel);
-        let mut sent: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+        // Tracks (file, line) -> content hash so we only (re)send when data
+        // actually changes, and cap the map to prevent unbounded growth on
+        // long-lived SSE connections.
+        const SENT_CAP: usize = 10_000;
+        let mut sent: std::collections::HashMap<(String, i64), u64> =
+            std::collections::HashMap::with_capacity(SENT_CAP);
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         loop {
             tokio::select! {
@@ -80,11 +87,28 @@ async fn handler(
                     let mut new_count = 0;
                     for r in &rows {
                         let key = (r.file.clone(), r.line);
-                        if !sent.contains(&key) {
-                            let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
-                            yield Ok(Event::default().data(json.to_string()));
-                            sent.insert(key);
-                            new_count += 1;
+                        let mut h = DefaultHasher::new();
+                        h.write(r.file.as_bytes());
+                        h.write_i64(r.line);
+                        for t in &r.tests { h.write(t.as_bytes()); }
+                        for e in &r.endpoints { h.write(e.as_bytes()); }
+                        h.write_u64(r.req_per_min.to_bits());
+                        h.write_u64(r.err_rate.to_bits());
+                        let content_hash = h.finish();
+                        match sent.get(&key) {
+                            Some(prev) if *prev == content_hash => {}
+                            _ => {
+                                let json = serde_json::json!({"file": r.file, "line": r.line, "tests": r.tests, "endpoints": r.endpoints, "req_per_min": r.req_per_min, "err_rate": r.err_rate});
+                                yield Ok(Event::default().data(json.to_string()));
+                                sent.insert(key, content_hash);
+                                new_count += 1;
+                                // Evict oldest entries when over cap.
+                                if sent.len() > SENT_CAP {
+                                    if let Some(k) = sent.keys().next().cloned() {
+                                        sent.remove(&k);
+                                    }
+                                }
+                            }
                         }
                     }
                     if new_count == 0 {

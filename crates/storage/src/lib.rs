@@ -57,8 +57,8 @@ impl Storage {
             sqlx::query(
                 "INSERT INTO lines (sha, file, line, req_per_min, err_rate) VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(sha, file, line) DO UPDATE SET
-                   req_per_min = excluded.req_per_min,
-                   err_rate = excluded.err_rate",
+                   req_per_min = COALESCE(NULLIF(excluded.req_per_min, 0.0), lines.req_per_min),
+                   err_rate = COALESCE(NULLIF(excluded.err_rate, 0.0), lines.err_rate)",
             )
             .bind(sha)
             .bind(file)
@@ -106,11 +106,12 @@ impl Storage {
     #[tracing::instrument(skip(self))]
     pub async fn prune_old_shas(&self, keep: usize) -> Result<u64, sqlx::Error> {
         // Delete lines for all but the most recent `keep` distinct SHAs.
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT DISTINCT sha FROM lines ORDER BY sha DESC LIMIT -1 OFFSET ?")
-                .bind(keep as i64)
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT sha FROM lines GROUP BY sha ORDER BY MAX(rowid) DESC LIMIT -1 OFFSET ?",
+        )
+        .bind(keep as i64)
+        .fetch_all(&self.pool)
+        .await?;
         let mut deleted = 0u64;
         for (sha,) in &rows {
             let r = sqlx::query("DELETE FROM lines WHERE sha = ?")
